@@ -94,6 +94,7 @@
 
    - **途径 B：在线一键安装**
      - 打开本仓库的 [`muse-auto-approve.user.js`](./muse-auto-approve.user.js) 页面，点击右上角的 **Raw** 按钮，Tampermonkey 将自动弹出安装界面，点击“安装”即可。
+   - **手机版**：在手机浏览器（需支持油猴脚本管理器）打开 muse.ai 时，改装 [`muse-auto-approve-mobile.user.js`](./muse-auto-approve-mobile.user.js)：大触控目标、点按看详情、双击开关、长按清零。注意：脚本只能注入手机浏览器里的 muse.ai 网页，无法注入 Muse App。手机版适配由 [@CurelM](https://github.com/CurelM) 在 issue #1 提供。
 
 4. 打开 [muse.ai](https://muse.ai)，页面右上角即可看到控制胶囊。
 
