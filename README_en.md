@@ -1,4 +1,4 @@
-# Muse Auto Approve
+# Muse Auto Approve + Credential Capture
 
 <p align="center">
   <img src="icons/icon128.png" alt="Muse Auto Approve Logo" width="96" height="96" />
@@ -9,13 +9,14 @@
 </p>
 
 <p align="center">
-  <b>Automated permission approval tool designed specifically for <a href="https://muse.ai">Muse.ai</a></b><br>
-  Dual-mode support: Native Chrome Extension (Manifest V3) + Tampermonkey Userscript<br>
-  Direct RPC Engine · Closed Shadow DOM & iframe Penetration · Context-Aware Anti-Misclick · Verified Counting · Draggable Badge
+  <b>Automation userscript for <a href="https://muse.ai">Muse.ai</a> approvals and browser credential capture</b><br>
+  Approvals: RPC-first + DOM/Shadow DOM fallback<br>
+  Credentials: silent HatchRpc capture, cross-session history scan + stealth DOM fallback<br>
+  Single draggable pill · three-tab panel · thin custom scrollbars
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-7.4.2-emerald?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/Version-8.0.4-emerald?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/Manifest-V3-blue?style=flat-square" alt="Manifest V3" />
   <img src="https://img.shields.io/badge/Tampermonkey-Supported-green?style=flat-square" alt="Tampermonkey" />
   <img src="https://img.shields.io/badge/License-MIT-purple?style=flat-square" alt="License" />
@@ -23,130 +24,85 @@
 
 ---
 
-## Demo
+## Features
 
-Automatically detects permission dialogs on Muse (file uploads, tool executions, etc.) and approves them within milliseconds:
-
-![Muse Auto Approve Demo](assets/demo.gif)
-
----
-
-## Key Features
-
-- **Protocol-First Dual Engine (Direct RPC Primary + DOM Penetration Fallback)**  
-  Actively polls `egress.approvals` via React Fiber (preferring React 18 `FiberRootNode.current`) immediately on load without waiting for UI cards. DOM penetration serves as secondary fallback only when RPC cannot connect or does not list the prompt. RPC errors surface explicit reasons with exponential backoff instead of failing silently.
-
-- **Strict Tier Priority (Always / All First, Single Fallback)**  
-  RPC prioritizes `allow_always` and automatically degrades to `allow_once` when server policy forbids permanent approval. DOM clicking ranks buttons across 5 tiers (`Allow all` / `Always allow all` > `Allow always` / `Always allow` / `Always allow this site` > `Allow all once` > `Allow for this site` / `Allow for this task` > `Allow` / `Approve`) and normalizes badge counts like `Allow all (3)`.
-
-- **Context-Aware Anti-Misclick Protection**  
-  Verifies approval context (paired Deny/Reject/Cancel buttons or approval prompts) before clicking and excludes navigation bars, code blocks, settings switches, and disabled buttons.
-
-- **Verified Approval Counting & Smart Retry**  
-  Counts only after RPC confirmation or verified DOM button state transitions (detached, hidden, disabled, or label changed), escalating to direct React `onClick` invocation only on retry.
-
-- **Closed Shadow DOM Penetration Without Leaks**  
-  Patches `Element.prototype.attachShadow` at `document-start`, tracks roots with `WeakRef` for GC safety, and uses throttled `MutationObserver` instead of heavy full-DOM polling.
-
-- **Multi-Instance Guard & Strict Domain Isolation**  
-  Uses generation tokens to prevent duplicate execution across reloads, enforces exact `muse.ai` / `*.muse.ai` hostname checks, and migrates legacy v6.3/v6.4 settings automatically.
-
-- **Minimalist Draggable Floating Badge**  
-  - **Drag & Reposition**: Move anywhere on screen with persisted coordinates.
-  - **Left Click**: Toggle Auto / Paused across main page and child iframes.
-  - **Right Click**: Reset cumulative approval counters.
+- **Approval protocol engine (primary)**: discovers the active `HatchRpc` through the React Fiber tree, polls `egress.approvals`, decides with the `allow_always → allow_once → allow` chain, and counts an approval only after reconciliation confirms it left the pending list. Includes timeouts, error classification, and exponential backoff.
+- **Approval DOM fallback**: when the protocol is unavailable, walks page and Shadow DOM for approval buttons, uses five priority tiers plus approval-context validation, and verifies the click outcome before counting.
+- **Credential protocol engine (cross-session)**: reads `sessions.list` and `chat.history` for the current chat, the main channel (`channel: all`, which carries main-session events), and up to 30 other sessions in a 4-per-poll rotation. Extracts `credentials_vault` actions, `capture`, `page_url`, `captureContext`, and `capture_authorization` metadata, then calls `credentials.capture` (full request with automatic minimal-payload fallback). Cards created in the main chat or other sessions are handled without switching tabs.
+- **Credential DOM fallback**: fills and submits open credential dialogs when the protocol fails or the user opens one manually; stealth mode hides the dialog during automated fallback and reveals it after 3.5s.
+- **Deduplication and completion**: matches both card key and `page_url`, uses in-flight guards and cooldowns, recognizes `credential_capture_completed`, and never re-submits completed cards.
+- **One unified UI**: pill with approval/credential counts; left-click opens the three-tab panel (Approval / Credentials / Logs); right-click clears counters only; hold to drag and persist position; `Alt+P` toggles the panel, `Esc` closes it.
 
 ---
 
-## Installation & Usage
+## Installation
 
-This project supports both **Chrome / Edge Extension** and **Tampermonkey Userscript** modes. Choose whichever fits your workflow.
+### Option 1: Tampermonkey (recommended)
 
-### Method 1: Userscript Installation (Recommended)
+1. Install [Tampermonkey](https://www.tampermonkey.net/) and enable "Allow User Scripts" for the extension in Chrome.
+2. Disable older scripts (`Muse Auto Approve` 7.x and the standalone credential script 2.x) to avoid duplicate instances.
+3. Open [`muse-auto-approve.user.js`](./muse-auto-approve.user.js), copy the full source from the Raw view, and install it.
+4. Save with `Ctrl+S` and refresh `https://muse.ai/`.
+5. Left-click the pill → **协议填密** (Credentials) → enter the account/password used for test cards → **保存并扫描**.
+6. The panel title should show `v8.0.4`.
 
-1. Ensure a userscript manager extension is installed in your browser:
-   - [Tampermonkey](https://www.tampermonkey.net/)
-   - [Violentmonkey](https://violentmonkey.github.io/)
-   - [ScriptCat](https://docs.scriptcat.org/)
+Refreshing the page after updating the script is required; otherwise the old in-memory version keeps running.
 
-2. **Crucial Setup (For Modern Chrome / Edge 126+)**:  
-   Due to Chromium security policies, you must explicitly enable user scripts for Tampermonkey:
-   - Navigate to `chrome://extensions/` in your address bar.
-   - Locate Tampermonkey and click **"Details"**.
-   - Enable the **"Allow User Scripts"** toggle (as shown below; enable "Developer mode" in the top-right corner if the toggle is not visible).
+> **Mobile version**: [`muse-auto-approve-mobile.user.js`](./muse-auto-approve-mobile.user.js) provides touch-friendly approval controls (tap for details, double-tap to toggle, long-press to reset). It currently covers approvals only, not credential capture, and requires a userscript manager in the mobile browser. Mobile adaptation contributed by [@CurelM](https://github.com/CurelM) in issue #1.
 
-   <p align="center">
-     <img src="assets/tampermonkey-permission.png" alt="Allow User Scripts Setting" width="600" />
-   </p>
+### Option 2: Chrome extension (developer mode)
 
-3. **Install the Script (Two Options)**:
-
-   - **Option A: Manual Installation (Most Reliable)**
-     1. Open [`muse-auto-approve.user.js`](./muse-auto-approve.user.js) in this repository and copy the entire source code.
-     2. Click the Tampermonkey icon in your browser toolbar, then click **"Create a new script..."** (as shown below).
-     3. Clear the default template and paste the copied code.
-     4. Press `Ctrl + S` (`Cmd + S` on macOS) or select "File -> Save" to save.
-
-     <p align="center">
-       <img src="assets/tampermonkey-add-script.png" alt="Tampermonkey Add New Script" width="420" />
-     </p>
-
-   - **Option B: One-Click Online Install**
-     - Open [`muse-auto-approve.user.js`](./muse-auto-approve.user.js) in your browser and click **Raw**; Tampermonkey will intercept and prompt the installation dialog. Click **Install**.
-
-4. Open [muse.ai](https://muse.ai) — the status badge will appear in the top-right corner.
-
-### Method 2: Chrome Extension Installation (Developer Mode)
-
-1. Download the pre-packaged `MuseAutoApprove-v7.4.2.zip` from the [Releases page](https://github.com/waw666waw666/MuseAutoApprove/releases) and extract it (or clone this repository).
-2. Navigate to `chrome://extensions/` in your Chromium-based browser (Chrome, Edge, Brave, Arc, etc.).
-3. Toggle on **"Developer mode"** in the top-right corner.
-4. Click **"Load unpacked"** in the top-left corner.
-5. Select the extracted folder to complete installation.
+1. Clone/download this repository.
+2. Open `chrome://extensions/`, enable Developer mode, and choose **Load unpacked** for the repository directory.
+3. `content.js` shares the same body as the userscript; without `GM_*` storage the credential config/records fall back to page localStorage with the `__muse_cred__` prefix.
 
 ---
 
-## Floating Badge Controls
+## UI
 
-| Action | Result | Visual Indicator |
+| Action | Behavior |
+| :--- | :--- |
+| Left-click pill | Toggle panel |
+| Drag pill | Move and persist position |
+| Right-click pill | Reset counters (keeps processed-card records) |
+| `Alt+P` / `Esc` | Toggle / close panel |
+
+Tabs: **自动审批** (enable, decision tier, protocol state, counters), **协议填密** (credentials, toggles, scan), **日志** (self-test, reset processed cards, copy logs).
+
+---
+
+## Storage keys
+
+| Key | Location | Purpose |
 | :--- | :--- | :--- |
-| **Left Click** | Toggle Auto / Paused state | Green glow (Auto) / Gray dim (Paused) |
-| **Click & Drag** | Move badge to any position on screen | Coordinates saved to storage upon release |
-| **Right Click** | Reset cumulative approval count | Badge counter resets to `0` |
+| `muse_auto_approve_v7` | page localStorage | approval state, counters, pill position, decision tier |
+| `muse_rpc_cred_cfg_v2` | GM storage (localStorage fallback) | credential account/password and toggles |
+| `muse_rpc_cred_done_v22` | same | processed card records and skip reasons |
+| `muse_rpc_cred_pos_v2` | same | legacy pill position |
+| `__muse_cred__*` | page localStorage (only without GM) | fallback credential storage |
+
+Passwords are never written to logs, console output, or error messages; logs contain URLs and status only.
 
 ---
 
-## Project Structure
+## Notes / limitations
 
-```text
-MuseAutoApprove/
-├── manifest.json                  # Chrome Extension Manifest (V3)
-├── content.js                     # Extension Content Script
-├── muse-auto-approve.user.js      # Userscript source (with standard metadata headers)
-├── tests/
-│   └── auto-approve.test.mjs      # 7-suite sandbox unit tests (node tests/auto-approve.test.mjs)
-├── icons/                         # Extension icons (16x16, 48x48, 128x128)
-├── assets/                        # Demo GIF & screenshot assets
-│   ├── demo.gif                   # Animation demo
-│   ├── preview.png                # High-res screenshot
-│   ├── tampermonkey-permission.png# User script permission guide screenshot
-│   └── tampermonkey-add-script.png# Tampermonkey menu guide screenshot
-├── LICENSE                        # MIT License
-├── README.md                      # Documentation (Simplified Chinese)
-└── README_en.md                   # Documentation (English)
+- RPC endpoints are internal to the Muse frontend and may change.
+- Cross-session capture depends on card metadata in `chat.history`; truncated or cleaned history may miss cards.
+- DOM fallback only works for cards rendered on the current page.
+- The script runs only on `muse.ai` and `*.muse.ai`.
+- An approval may be handled by both the protocol and DOM engines; the approval counter can occasionally over-count, without affecting the approval result.
+
+---
+
+## Testing
+
+```bash
+node --test tests/auto-approve.test.mjs
 ```
-
----
-
-## Disclaimer
-
-1. **Purpose & Scope**: This tool is provided solely for educational, technical research, and personal workflow automation purposes. Users must independently ensure strict compliance with the Terms of Service and policies of any target platform (including but not limited to Muse.ai).
-2. **Account & Restriction Risks**: This tool automates UI approval workflows via synthetic event dispatch. Any potential consequences resulting from automated interactions—including but not limited to **account suspension, banning, freezing, rate-limiting, feature throttling, or risk-control flagging**—are the sole responsibility of the user.
-3. **Data & Asset Liability**: Automated approvals rapidly authorize actions (such as file uploads and public link generation) without manual intervention. The author shall not be held liable for any accidental misoperations, data modifications, privacy exposure, or potential financial losses.
-4. **Provided "AS IS"**: This project is provided on an "AS IS" basis without warranty of any kind, express or implied. Downloading, installing, or using this tool constitutes full acknowledgment and acceptance of all terms in this disclaimer.
 
 ---
 
 ## License
 
-This project is licensed under the [MIT License](./LICENSE).
+[MIT](./LICENSE)

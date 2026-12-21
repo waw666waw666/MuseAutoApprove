@@ -1,0 +1,35 @@
+# Changelog
+
+## 8.0.4
+
+- Stop calling `widgets.credential_capture_completed` for ordinary `credentials_vault` cards (they have no `approval_id`); removes the recurring `missing field approval_id` warning.
+- Only inline approval cards with an `approval_id` trigger the completion callback.
+
+## 8.0.3
+
+- Fix `widgets.credential_capture_completed` payload to match the server schema (`approval_id` / `credential_id` only).
+- Extract `approval_id` from widget metadata.
+
+## 8.0.2
+
+- Fix cross-session credential capture regression: always query the main channel with `chat.history({ limit: 60 })` (no `session_id`), which carries main-session events.
+- Rotate through up to 30 other sessions (4 per poll) instead of only the six most recent.
+- Scan full history events recursively, including JSON string payloads and `node.url`.
+- Increase history limits: current 50, main session 60, other sessions 30, main channel 60.
+
+## 8.0.1
+
+- Recognize credential cards from widget metadata (`credentials_vault` action, `capture`, `page_url`, `captureContext`) rather than requiring a literal `/connect/browser-credentials` URL string.
+- Recognize `credential_capture_completed` state.
+- Raise history fetch limits.
+
+## 8.0.0
+
+- Merge the v7.4.0 approval engine and the v2.4.0 credential engine into one userscript.
+- Unified HatchRpc discovery/call layer with page-realm argument sanitization and candidate fallback.
+- Unified lifecycle/teardown, single pill UI with three-tab panel, drag, right-click counter reset, custom thin scrollbars.
+- Credential storage keeps GM keys; legacy v7.4 localStorage credentials migrate automatically.
+
+## 7.4.0
+
+- Approval engine: RPC-first polling with `allow_always → allow_once → allow` fallback, reconciliation after decisions, DOM fallback with five button tiers, approval-context checks and click-outcome verification.

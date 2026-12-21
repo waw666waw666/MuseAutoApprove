@@ -2,7 +2,7 @@
     'use strict';
 
     // 免责声明：本扩展仅用于个人工作流自动化提效研究，因自动化操作引发的账号封禁、限制或数据变动等风险均由使用者自行承担。
-    const VERSION = '7.4.2';
+    const VERSION = '8.0.4';
     const TAG = '[Muse自动审批]';
     const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     const doc = win.document || document;
@@ -25,6 +25,7 @@
         onShadowAttached: null,
         // RPC 共享状态（第一引擎）
         ctx: null,
+        rpcCandidates: [],
         scanAt: 0,
         scanRes: null,
         rpcReady: false,
@@ -61,6 +62,8 @@
         try { G.activeTeardown(); } catch (e) {}
     }
     const myGen = ++G.gen;
+    // 阻断旧版 v2.4.0 独立填密脚本在 document-idle 再次自启，避免两个实例同时写保险库。
+    try { win.__MUSE_RPC_CRED_LOADED__ = true; } catch (e) {}
     let shadowHookOriginal = null;
     let shadowHookPatched = null;
     let shadowAttachedHook = null;
@@ -106,6 +109,11 @@
             decision: 'allow_always',
             rpcIntervalMs: 1200,
             domIntervalMs: 1200,
+            autoFillPassword: '',
+            autoFillAccount: '',
+            pwAutoSubmit: true,
+            pwVaultOnly: true,
+            pwFillCount: 0,
         };
         try {
             const raw = win.localStorage.getItem(STORAGE_KEY);
@@ -154,7 +162,7 @@
         if (!origin || origin === 'null') return false;
         if (origin === win.location.origin) return true;
         try {
-            const h = new URL(origin).hostname.toLowerCase();
+            const h = new win.URL(origin).hostname.toLowerCase();
             return h === 'muse.ai' || h.endsWith('.muse.ai');
         } catch (e) {
             return false;
@@ -178,34 +186,62 @@
 
     const isActiveGen = () => !owned.destroyed && myGen === G.gen;
 
-    // 5. 悬浮胶囊 UI（100% 恢复 v6.4.1 原版迷你胶囊样式 + 悬停详情面板 + 仅出错弹出提示）
-    const BADGE_ID = 'muse-aa-badge-v7';
-    const DETAIL_ID = 'muse-aa-detail-v7';
-    const TOAST_ID = 'muse-aa-toast-v7';
-    let badgeRefs = null;
-    let detailPanel = null;
-    let toastEl = null;
+    // =========================================================================
+    // 统一 UI：单胶囊（左键面板 / 按住拖拽 / 右键清零）+ 三标签面板 + 细滚动条
+    // 说明：本模块只消费 state / G / credCfg，不直接操作审批或填密内部队列。
+    // =========================================================================
+    const UI_HOST_ID = 'muse-final-ui-v8';
+    const UI_LEGACY_IDS = [
+        'muse-aa-badge-v7', 'muse-aa-detail-v7', 'muse-aa-toast-v7',
+        'muse-aa-pw-settings', 'muse-rpc-cred-ui-v24',
+        'muse-merge-ui-v760', 'muse-merge-ui-v752', 'muse-merge-ui-v751', 'muse-merge-ui-v750',
+        'muse-tm-badge-v63', 'muse-tm-badge-v6', '__muse_auto_approve_ball__'
+    ];
+    let ui = null;
+    let panelOpen = false;
+    let activeTab = 'app';
+    let uiLogs = [];
     let legacyCleaned = false;
+    let toastEl = null;
+    let toastTimer = null;
+    let toastLastKey = '';
+    let toastLastAt = 0;
+    let uiKeydownHandler = null;
+
+    const clampUiPosition = (x, y, w, h) => {
+        const vw = win.innerWidth || 1024;
+        const vh = win.innerHeight || 768;
+        return {
+            x: Math.min(Math.max(6, x), Math.max(6, vw - (w || 120) - 6)),
+            y: Math.min(Math.max(6, y), Math.max(6, vh - (h || 30) - 6)),
+        };
+    };
+
+    function pushLog(level, msg, source) {
+        const ts = new Date().toTimeString().slice(0, 8);
+        const item = {
+            ts,
+            level: String(level || 'INFO'),
+            src: String(source || '系统'),
+            msg: String(msg == null ? '' : msg).slice(0, 600),
+        };
+        uiLogs.unshift(item);
+        if (uiLogs.length > 200) uiLogs.length = 200;
+        try {
+            console.log(`[Muse融合] [${ts}] [${item.src}] [${item.level}] ${item.msg}`);
+        } catch (e) {}
+        renderLogs();
+    }
 
     const cleanupLegacyBadgesOnce = () => {
         if (legacyCleaned || !isTop || !doc.body) return;
         legacyCleaned = true;
-        const legacyIds = ['muse-tm-badge-v63', 'muse-tm-badge-v6', '__muse_auto_approve_ball__'];
-        for (const id of legacyIds) {
-            const old = doc.getElementById(id);
-            if (old) old.remove();
+        for (const id of UI_LEGACY_IDS) {
+            try {
+                const old = doc.getElementById(id);
+                if (old) old.remove();
+            } catch (e) {}
         }
-    };
-
-    const clampBadgePosition = (badge, left, top) => {
-        const w = badge.offsetWidth || 90;
-        const h = badge.offsetHeight || 24;
-        const maxLeft = Math.max(4, (win.innerWidth || 1024) - w - 4);
-        const maxTop = Math.max(4, (win.innerHeight || 768) - h - 4);
-        return {
-            left: Math.min(Math.max(4, left), maxLeft),
-            top: Math.min(Math.max(4, top), maxTop),
-        };
     };
 
     const formatClockTime = (ts) => {
@@ -215,379 +251,590 @@
         return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
     };
 
-    const positionFloatingBelowBadge = (el, widthHint = 230, heightHint = 110) => {
-        if (!el || !badgeRefs || !badgeRefs.el || !badgeRefs.el.isConnected) return;
-        const rect = badgeRefs.el.getBoundingClientRect();
-        const vw = win.innerWidth || 1024;
-        const vh = win.innerHeight || 768;
-        const w = el.offsetWidth || widthHint;
-        const h = el.offsetHeight || heightHint;
-
-        let left = rect.right - w;
-        if (left < 6) left = Math.max(6, rect.left);
-        if (left + w > vw - 6) left = Math.max(6, vw - w - 6);
-
-        let top = rect.bottom + 6;
-        if (top + h > vh - 6) {
-            top = Math.max(6, rect.top - h - 6);
+    function clearErrorToast(resetDedupe) {
+        if (toastTimer) {
+            clearTimeout(toastTimer);
+            toastTimer = null;
         }
-        el.style.left = Math.round(left) + 'px';
-        el.style.top = Math.round(top) + 'px';
-        el.style.right = 'auto';
-        el.style.bottom = 'auto';
-    };
-
-    const hideDetailPanel = () => {
-        if (owned.detailHideTimer) {
-            clearTimeout(owned.detailHideTimer);
-            owned.detailHideTimer = null;
-        }
-        if (detailPanel && detailPanel.isConnected) {
-            detailPanel.style.display = 'none';
-        }
-    };
-
-    const scheduleHideDetailPanel = () => {
-        if (owned.detailHideTimer) clearTimeout(owned.detailHideTimer);
-        owned.detailHideTimer = setTimeout(() => {
-            owned.detailHideTimer = null;
-            hideDetailPanel();
-        }, 180);
-    };
-
-    const updateDetailPanelContent = () => {
-        if (!detailPanel || !isTop) return;
-        const on = state.enabled;
-        const rpcOnline = !!G.rpcReady;
-        const lastRpcClock = formatClockTime(state.lastRpcApprovedAt);
-        const lastRpcLine = lastRpcClock
-            ? `${lastRpcClock}${state.lastRpcApprovedLabel ? ' · ' + state.lastRpcApprovedLabel : ''}`
-            : '暂无';
-
-        const rows = [
-            `Muse 自动审批 v${VERSION}（${on ? '运行中' : '已暂停'}）`,
-            `协议状态：${G.rpcConnecting ? '连接中（等待协议恢复，暂不点击页面）' : (rpcOnline ? '已连接（第一引擎主动查单）' : '未连接（页面兜底中）')}`,
-            `最近协议批单：${lastRpcLine}`,
-            `累计批掉：${state.count} 次（协议 ${state.rpcCount} / 兜底 ${state.domCount}）`,
-            `最近动作：${lastActionSummary}`,
-        ];
-        if (!rpcOnline && G.rpcStatusReason) {
-            rows.push(`失败原因：${G.rpcStatusReason}`);
-        }
-        rows.push('按住拖动 · 左键开关 · 右键清零');
-
-        detailPanel.textContent = '';
-        for (let i = 0; i < rows.length; i++) {
-            const line = doc.createElement('div');
-            line.textContent = rows[i];
-            if (i === 0) {
-                line.style.cssText = 'font-weight:600;color:#ecfdf5;margin-bottom:4px;padding-bottom:4px;border-bottom:1px solid rgba(255,255,255,0.12);';
-            } else if (rows[i].startsWith('失败原因：')) {
-                line.style.cssText = 'color:#fde68a;margin-top:2px;word-break:break-word;';
-            } else if (i === rows.length - 1) {
-                line.style.cssText = 'color:rgba(209,213,219,0.75);font-size:10px;margin-top:5px;padding-top:4px;border-top:1px solid rgba(255,255,255,0.1);';
-            } else {
-                line.style.cssText = 'color:rgba(243,244,246,0.92);margin-top:2px;word-break:break-word;';
-            }
-            detailPanel.appendChild(line);
-        }
-    };
-
-    const showDetailPanel = () => {
-        if (!isTop || !doc.body || !isActiveGen()) return;
-        if (owned.detailHideTimer) {
-            clearTimeout(owned.detailHideTimer);
-            owned.detailHideTimer = null;
-        }
-        if (!detailPanel || !detailPanel.isConnected) {
-            const old = doc.getElementById(DETAIL_ID);
-            if (old) old.remove();
-            detailPanel = doc.createElement('div');
-            detailPanel.id = DETAIL_ID;
-            detailPanel.setAttribute('data-muse-aa-ui', '1');
-            detailPanel.style.cssText = [
-                'position:fixed',
-                'z-index:2147483647',
-                'min-width:210px',
-                'max-width:280px',
-                'padding:8px 10px',
-                'border-radius:10px',
-                'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',
-                'font-size:11px',
-                'line-height:1.45',
-                'color:#fff',
-                'background:rgba(17,24,39,0.92)',
-                'border:1px solid rgba(167,243,208,0.28)',
-                'box-shadow:0 4px 14px rgba(0,0,0,0.38)',
-                'backdrop-filter:blur(8px)',
-                'user-select:none',
-                'display:none',
-            ].join(';');
-            detailPanel.addEventListener('pointerenter', () => {
-                if (owned.detailHideTimer) {
-                    clearTimeout(owned.detailHideTimer);
-                    owned.detailHideTimer = null;
-                }
-            });
-            detailPanel.addEventListener('pointerleave', scheduleHideDetailPanel);
-            doc.body.appendChild(detailPanel);
-        }
-        updateDetailPanelContent();
-        detailPanel.style.display = 'block';
-        positionFloatingBelowBadge(detailPanel, 240, 128);
-    };
-
-    let toastLastKey = '';
-    let toastLastAt = 0;
-
-    const clearErrorToast = (resetDedupe = false) => {
-        if (owned.toastTimer) {
-            clearTimeout(owned.toastTimer);
-            owned.toastTimer = null;
-        }
-        if (toastEl && toastEl.isConnected) {
-            toastEl.remove();
+        if (ui && ui.toast) {
+            ui.toast.classList.remove('show');
+            ui.toast.textContent = '';
         }
         toastEl = null;
         if (resetDedupe) {
             toastLastKey = '';
             toastLastAt = 0;
         }
-    };
+    }
 
-    // 平时完全安静，只有协议线或兜底线出错时才弹出简短提示，几秒后自动消失（同错 30s 内不重复打扰）
-    const showErrorToast = (lineName, reason, durationMs = 4500) => {
-        if (!isTop || !doc.body || !isActiveGen() || !state.enabled) return;
+    // 仅在异常时短暂提示；正常情况下完全安静。
+    function showErrorToast(lineName, reason, durationMs = 4500) {
+        if (!isTop || !isActiveGen()) return;
+        if (!ui || !ui.toast) return;
         const text = `[${lineName}] ${String(reason || '执行出错')}`;
         const now = Date.now();
         if (text === toastLastKey && now - toastLastAt < 30000) return;
         toastLastKey = text;
         toastLastAt = now;
-
         clearErrorToast(false);
-        const old = doc.getElementById(TOAST_ID);
-        if (old) old.remove();
 
-        const el = doc.createElement('div');
-        el.id = TOAST_ID;
-        el.setAttribute('data-muse-aa-ui', '1');
-        el.style.cssText = [
-            'position:fixed',
-            'z-index:2147483647',
-            'max-width:290px',
-            'padding:5px 10px',
-            'border-radius:10px',
-            'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',
-            'font-size:11px',
-            'font-weight:500',
-            'line-height:1.35',
-            'color:#fef2f2',
-            'background:rgba(127,29,29,0.92)',
-            'border:1px solid rgba(252,165,165,0.38)',
-            'box-shadow:0 2px 10px rgba(0,0,0,0.35)',
-            'backdrop-filter:blur(6px)',
-            'pointer-events:none',
-            'word-break:break-word',
-        ].join(';');
-        el.textContent = text.length > 140 ? text.slice(0, 137) + '...' : text;
-        doc.body.appendChild(el);
-        toastEl = el;
+        toastEl = ui.toast;
+        toastEl.textContent = text.length > 140 ? text.slice(0, 137) + '...' : text;
+        toastEl.classList.add('show');
 
-        if (badgeRefs && badgeRefs.el && badgeRefs.el.isConnected) {
-            positionFloatingBelowBadge(el, 240, 42);
-        } else {
-            el.style.top = '48px';
-            el.style.right = '16px';
-        }
+        const vw = win.innerWidth || 1024;
+        const vh = win.innerHeight || 768;
+        const r = ui.pill.getBoundingClientRect();
+        const tw = Math.min(300, Math.max(180, toastEl.offsetWidth || 230));
+        let left = r.left + r.width / 2 - tw / 2;
+        left = Math.min(Math.max(8, left), Math.max(8, vw - tw - 8));
+        let top = r.bottom + 8;
+        if (top + 48 > vh - 8) top = Math.max(8, r.top - 52);
+        toastEl.style.left = Math.round(left) + 'px';
+        toastEl.style.top = Math.round(top) + 'px';
 
-        owned.toastTimer = setTimeout(() => {
-            owned.toastTimer = null;
-            if (toastEl === el && el.isConnected) {
-                el.remove();
-                toastEl = null;
-            }
+        toastTimer = setTimeout(() => {
+            toastTimer = null;
+            if (ui && ui.toast) ui.toast.classList.remove('show');
         }, durationMs);
-    };
+    }
 
-    const ensureBadge = () => {
-        if (!isTop || !doc.body || !isActiveGen()) return null;
-        cleanupLegacyBadgesOnce();
+    const buildUnifiedUI = () => {
+        if (ui || !doc.body) return;
+        const stale = doc.getElementById(UI_HOST_ID);
+        if (stale) stale.remove();
 
-        if (badgeRefs && badgeRefs.el && badgeRefs.el.isConnected) {
-            return badgeRefs;
-        }
+        const host = doc.createElement('div');
+        host.id = UI_HOST_ID;
+        host.setAttribute('data-muse-ui', '1');
+        const shadow = host.attachShadow({ mode: 'open' });
+        shadow.innerHTML = `
+            <style>
+                :host { all: initial; }
+                * { box-sizing: border-box; }
+                .pill {
+                    position: fixed; z-index: 2147483647; display: inline-flex; align-items: center; gap: 6px;
+                    height: 28px; padding: 0 10px; border-radius: 999px;
+                    background: rgba(18, 20, 25, 0.88); backdrop-filter: blur(14px) saturate(140%);
+                    border: 1px solid rgba(255, 255, 255, 0.14);
+                    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+                    color: #eef1f6; font: 550 11.5px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                    cursor: grab; user-select: none; touch-action: none; white-space: nowrap;
+                }
+                .pill.dragging { cursor: grabbing; }
+                .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: #6b7280; }
+                .dot.ok { background: #10b981; box-shadow: 0 0 8px rgba(16, 185, 129, 0.7); }
+                .dot.warn { background: #f59e0b; box-shadow: 0 0 8px rgba(245, 158, 11, 0.6); }
+                .dot.off { background: #6b7280; }
+                .chip {
+                    display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 6px;
+                    border-radius: 999px; background: rgba(255, 255, 255, 0.08);
+                    color: #cbd5e1; font-size: 10.5px; font-weight: 600;
+                }
+                .chip b { color: #f8fafc; font-weight: 700; font-variant-numeric: tabular-nums; }
+                .backdrop {
+                    position: fixed; inset: 0; z-index: 2147483646; display: flex; align-items: center; justify-content: center;
+                    padding: 16px; background: rgba(6, 8, 12, 0.5); backdrop-filter: blur(4px);
+                    opacity: 0; pointer-events: none; transition: opacity 0.16s ease;
+                }
+                .backdrop.open { opacity: 1; pointer-events: auto; }
+                .modal {
+                    width: 100%; max-width: 364px; max-height: min(72vh, 560px); display: flex; flex-direction: column;
+                    background: rgba(18, 20, 25, 0.96); backdrop-filter: blur(24px) saturate(160%);
+                    border: 1px solid rgba(255, 255, 255, 0.11); border-radius: 16px;
+                    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+                    color: #f3f4f6; overflow: hidden;
+                    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                }
+                .head { display: flex; align-items: center; justify-content: space-between; padding: 13px 15px 10px; }
+                .brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
+                .brand .dot { width: 8px; height: 8px; }
+                .title { font-size: 13px; font-weight: 650; color: #f8fafc; white-space: nowrap; }
+                .version { font-size: 10.5px; color: #7c879b; margin-top: 2px; }
+                .x { width: 26px; height: 26px; border: none; border-radius: 8px; background: transparent; color: #94a3b8; cursor: pointer; font-size: 13px; }
+                .x:hover { background: rgba(255, 255, 255, 0.07); color: #f8fafc; }
+                .tabs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; margin: 0 15px 10px; padding: 3px; border-radius: 11px; background: rgba(255, 255, 255, 0.05); }
+                .tab { height: 28px; border: none; border-radius: 8px; background: transparent; color: #94a3b8; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+                .tab.active { background: rgba(255, 255, 255, 0.11); color: #f8fafc; }
+                .tab .cnt { opacity: 0.7; font-weight: 500; }
+                .body { padding: 0 15px 15px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.22) transparent; }
+                .body::-webkit-scrollbar, .log-list::-webkit-scrollbar { width: 6px; height: 6px; }
+                .body::-webkit-scrollbar-track, .log-list::-webkit-scrollbar-track { background: transparent; }
+                .body::-webkit-scrollbar-thumb, .log-list::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.2); border-radius: 999px; }
+                .body::-webkit-scrollbar-thumb:hover, .log-list::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.3); }
+                .view { display: none; }
+                .view.active { display: block; }
+                .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+                .stat { padding: 9px 10px; border-radius: 11px; background: rgba(255, 255, 255, 0.035); border: 1px solid rgba(255, 255, 255, 0.06); min-width: 0; }
+                .k { font-size: 10.5px; color: #94a3b8; margin-bottom: 3px; }
+                .v { font-size: 12.5px; font-weight: 650; color: #f1f5f9; word-break: break-word; }
+                .v.ok { color: #34d399; }
+                .v.warn { color: #fbbf24; }
+                .v.off { color: #94a3b8; }
+                .card { padding: 9px 11px; border-radius: 11px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.06); margin-bottom: 10px; }
+                .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 11.5px; color: #cbd5e1; padding: 3px 0; }
+                .row .muted { color: #94a3b8; text-align: right; word-break: break-word; }
+                .desc { font-size: 10.5px; color: #7c879b; margin-top: 4px; line-height: 1.45; word-break: break-word; }
+                .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.05); }
+                .switch-row:last-child { border-bottom: none; }
+                .sw-title { font-size: 11.5px; font-weight: 550; color: #e2e8f0; }
+                .sw-desc { font-size: 10.5px; color: #7c879b; margin-top: 1px; }
+                .toggle { position: relative; width: 36px; height: 20px; flex: none; }
+                .toggle input { opacity: 0; width: 0; height: 0; position: absolute; }
+                .slider { position: absolute; inset: 0; border-radius: 999px; cursor: pointer; background: rgba(255, 255, 255, 0.14); transition: background 0.2s ease; }
+                .slider::before { content: ""; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform 0.2s; }
+                .toggle input:checked + .slider { background: #10b981; }
+                .toggle input:checked + .slider::before { transform: translateX(16px); }
+                .field { margin-bottom: 9px; }
+                .field-label { display: flex; justify-content: space-between; font-size: 11px; font-weight: 550; color: #cbd5e1; margin-bottom: 4px; }
+                .field-hint { font-size: 10.5px; color: #64748b; }
+                .input-box { display: flex; align-items: center; background: rgba(11, 13, 18, 0.72); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 10px; }
+                .input-box input { width: 100%; height: 33px; padding: 0 9px; border: none; outline: none; background: transparent; color: #f8fafc; font-size: 12.5px; }
+                .select { width: 100%; height: 33px; padding: 0 8px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.1); background: rgba(11, 13, 18, 0.72); color: #f8fafc; font-size: 12px; outline: none; }
+                .eye-btn { width: 32px; height: 32px; border: none; background: transparent; color: #64748b; cursor: pointer; }
+                .btns { display: flex; gap: 6px; margin-top: 10px; }
+                .btn { flex: 1; height: 33px; padding: 0 6px; border-radius: 10px; border: none; cursor: pointer; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+                .btn-ghost { background: rgba(255, 255, 255, 0.07); color: #e2e8f0; border: 1px solid rgba(255, 255, 255, 0.08); }
+                .btn-primary { background: #f8fafc; color: #0f172a; }
+                .btn-primary.saved { background: #10b981; color: #042f2e; }
+                .log-list { height: 268px; overflow-y: auto; padding: 7px; border-radius: 11px; background: rgba(10, 12, 16, 0.78); border: 1px solid rgba(255, 255, 255, 0.07); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.22) transparent; }
+                .log-empty { height: 100%; display: flex; align-items: center; justify-content: center; color: #64748b; }
+                .log-item { display: flex; align-items: flex-start; gap: 5px; padding: 4px 3px; border-bottom: 1px solid rgba(255, 255, 255, 0.04); line-height: 1.45; word-break: break-word; }
+                .log-ts { color: #64748b; flex: none; }
+                .tag { padding: 0 4px; border-radius: 4px; font-size: 9.5px; font-weight: 700; flex: none; }
+                .tag-OK { background: rgba(16, 185, 129, 0.18); color: #34d399; }
+                .tag-INFO { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
+                .tag-WARN { background: rgba(245, 158, 11, 0.18); color: #fbbf24; }
+                .tag-ERR { background: rgba(239, 68, 68, 0.18); color: #f87171; }
+                .tag-DOM { background: rgba(56, 189, 248, 0.18); color: #38bdf8; }
+                .tag-DRY { background: rgba(168, 85, 247, 0.18); color: #c084fc; }
+                .log-src { color: #64748b; flex: none; }
+                .log-msg { color: #e2e8f0; }
+                .toast {
+                    position: fixed; z-index: 2147483647; max-width: 300px; padding: 6px 10px; border-radius: 10px;
+                    background: rgba(127, 29, 29, 0.92); border: 1px solid rgba(252, 165, 165, 0.38);
+                    color: #fef2f2; font: 500 11px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); backdrop-filter: blur(6px);
+                    pointer-events: none; word-break: break-word; opacity: 0; transition: opacity 0.16s ease;
+                }
+                .toast.show { opacity: 1; }
+            </style>
 
-        let badge = doc.getElementById(BADGE_ID);
-        if (badge) badge.remove();
+            <div class="pill" id="pill" title="左键打开面板 · 按住拖拽 · 右键清零">
+                <span class="dot off" id="pillDot"></span>
+                <span id="pillLabel">Muse</span>
+                <span class="chip">审 <b id="pillApprove">0</b></span>
+                <span class="chip">密 <b id="pillCred">0</b></span>
+            </div>
 
-        // 严格复刻 v6.4.1 (ef67355) 原版迷你胶囊样式：尺寸、圆角、内边距、字号、不折行
-        badge = doc.createElement('div');
-        badge.id = BADGE_ID;
-        badge.setAttribute('data-muse-aa-ui', '1');
-        badge.style.cssText = [
-            'position:fixed',
-            'z-index:2147483647',
-            'display:inline-flex',
-            'align-items:center',
-            'gap:5px',
-            'padding:3px 9px',
-            'border-radius:999px',
-            'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',
-            'font-size:11px',
-            'font-weight:600',
-            'line-height:1.2',
-            'white-space:nowrap',
-            'color:#fff',
-            'cursor:grab',
-            'user-select:none',
-            'box-shadow:0 2px 8px rgba(0,0,0,0.35)',
-            'backdrop-filter:blur(6px)',
-            'transition:background 0.2s ease,opacity 0.2s ease',
-            'opacity:0.9',
-        ].join(';');
+            <div class="backdrop" id="backdrop">
+                <div class="modal" role="dialog" aria-modal="true" aria-label="Muse 自动化面板">
+                    <div class="head">
+                        <div class="brand">
+                            <span class="dot off" id="headDot"></span>
+                            <div>
+                                <div class="title">Muse 自动审批 + 协议填密</div>
+                                <div class="version" id="headVersion">v${VERSION}</div>
+                            </div>
+                        </div>
+                        <button class="x" id="closeBtn" title="关闭 (Esc)">✕</button>
+                    </div>
+                    <div class="tabs">
+                        <button class="tab active" data-tab="app">自动审批</button>
+                        <button class="tab" data-tab="cred">协议填密</button>
+                        <button class="tab" data-tab="logs">日志 <span class="cnt" id="logCount">0</span></button>
+                    </div>
+                    <div class="body" id="modalBody">
+                        <div class="view active" id="viewApp">
+                            <div class="stats">
+                                <div class="stat"><div class="k">审批协议</div><div class="v off" id="appRpcState">检测中</div></div>
+                                <div class="stat"><div class="k">累计放行</div><div class="v" id="appCount">0</div></div>
+                            </div>
+                            <div class="switch-row"><div><div class="sw-title">启用自动审批</div><div class="sw-desc">关闭后只暂停审批，不影响填密</div></div><label class="toggle"><input type="checkbox" id="appEnabled" /><span class="slider"></span></label></div>
+                            <div class="field"><div class="field-label"><span>审批档位</span><span class="field-hint">服务端不支持时自动降级</span></div>
+                                <select id="appDecision" class="select">
+                                    <option value="allow_always">永久允许</option>
+                                    <option value="allow_once">允许一次</option>
+                                    <option value="allow">允许</option>
+                                </select>
+                            </div>
+                            <div class="card">
+                                <div class="row"><span>最近动作</span><span class="muted" id="appLast">暂无</span></div>
+                                <div class="row"><span>协议 / 兜底</span><span class="muted" id="appSplit">0 / 0</span></div>
+                                <div class="desc" id="appReason">等待 HatchRpc 通道</div>
+                            </div>
+                            <div class="btns">
+                                <button class="btn btn-primary" id="appScanBtn" type="button">立即查单/扫描</button>
+                                <button class="btn btn-ghost" id="appClearBtn" type="button">清零审批计数</button>
+                            </div>
+                        </div>
 
-        if (state.pos && typeof state.pos.left === 'number' && typeof state.pos.top === 'number') {
-            const p = clampBadgePosition(badge, state.pos.left, state.pos.top);
-            badge.style.left = p.left + 'px';
-            badge.style.top = p.top + 'px';
-        } else {
-            badge.style.top = '16px';
-            badge.style.right = '16px';
-        }
+                        <div class="view" id="viewCred">
+                            <div class="stats">
+                                <div class="stat"><div class="k">填密协议</div><div class="v off" id="credRpcState">检测中</div></div>
+                                <div class="stat"><div class="k">本次静默入库</div><div class="v" id="credCount">0</div></div>
+                            </div>
+                            <div class="field">
+                                <div class="field-label"><span>通用账号 / 邮箱</span><span class="field-hint">仅存本机</span></div>
+                                <div class="input-box"><input type="text" id="credUser" autocomplete="off" placeholder="输入通用邮箱或账号" /></div>
+                            </div>
+                            <div class="field">
+                                <div class="field-label"><span>通用密码</span><span class="field-hint">仅存油猴本地</span></div>
+                                <div class="input-box">
+                                    <input type="password" id="credPass" autocomplete="off" placeholder="输入通用密码" />
+                                    <button class="eye-btn" id="credEye" type="button" title="显示/隐藏">👁</button>
+                                </div>
+                            </div>
+                            <div class="switch-row"><div><div class="sw-title">启用自动填密码</div><div class="sw-desc">优先走 HatchRpc 静默直交</div></div><label class="toggle"><input type="checkbox" id="credEnabled" /><span class="slider"></span></label></div>
+                            <div class="switch-row"><div><div class="sw-title">跨会话后台监控</div><div class="sw-desc">同步扫描主会话与近期旁聊</div></div><label class="toggle"><input type="checkbox" id="credCross" /><span class="slider"></span></label></div>
+                            <div class="switch-row"><div><div class="sw-title">智能 DOM 兜底</div><div class="sw-desc">协议失败或手动点开时自动填并提交</div></div><label class="toggle"><input type="checkbox" id="credDom" /><span class="slider"></span></label></div>
+                            <div class="switch-row"><div><div class="sw-title">隐身兜底（不闪弹窗）</div><div class="sw-desc">自动兜底时隐藏弹窗，超时显形</div></div><label class="toggle"><input type="checkbox" id="credStealth" /><span class="slider"></span></label></div>
+                            <div class="btns">
+                                <button class="btn btn-ghost" id="credScanBtn" type="button">立即扫描</button>
+                                <button class="btn btn-primary" id="credSaveBtn" type="button">保存并扫描</button>
+                            </div>
+                        </div>
 
-        const dotEl = doc.createElement('span');
-        dotEl.style.cssText = 'width:6px;height:6px;border-radius:50%;flex-shrink:0;';
+                        <div class="view" id="viewLogs">
+                            <div class="log-list" id="logList"><div class="log-empty">暂无运行记录</div></div>
+                            <div class="btns">
+                                <button class="btn btn-ghost" id="selfTestBtn" type="button">协议自检</button>
+                                <button class="btn btn-ghost" id="resetDoneBtn" type="button">重置已处理卡</button>
+                                <button class="btn btn-ghost" id="copyLogBtn" type="button">复制日志</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="toast" id="toast"></div>
+        `;
 
-        const labelEl = doc.createElement('span');
-
-        const countEl = doc.createElement('span');
-        countEl.style.cssText = 'background:rgba(0,0,0,0.22);padding:1px 5px;border-radius:999px;font-size:10px;';
-
-        badge.appendChild(dotEl);
-        badge.appendChild(labelEl);
-        badge.appendChild(countEl);
-
-        // 拖拽与左键开关 / 右键清零 / 悬停展开详情
-        let isDragging = false;
-        let hasMoved = false;
-        let startX = 0, startY = 0, initLeft = 0, initTop = 0;
-
-        badge.addEventListener('pointerenter', () => {
-            if (!isDragging) showDetailPanel();
-        });
-        badge.addEventListener('pointerleave', scheduleHideDetailPanel);
-
-        badge.addEventListener('pointerdown', (e) => {
-            if (e.button !== 0) return;
-            hideDetailPanel();
-            isDragging = true;
-            hasMoved = false;
-            startX = e.clientX;
-            startY = e.clientY;
-            const rect = badge.getBoundingClientRect();
-            initLeft = rect.left;
-            initTop = rect.top;
-            badge.style.cursor = 'grabbing';
-            try { badge.setPointerCapture(e.pointerId); } catch (err) {}
-        });
-
-        badge.addEventListener('pointermove', (e) => {
-            if (!isDragging) return;
-            const dx = e.clientX - startX;
-            const dy = e.clientY - startY;
-            if (Math.abs(dx) > 3 || Math.abs(dy) > 3) hasMoved = true;
-            if (hasMoved) {
-                const p = clampBadgePosition(badge, initLeft + dx, initTop + dy);
-                badge.style.right = 'auto';
-                badge.style.bottom = 'auto';
-                badge.style.left = p.left + 'px';
-                badge.style.top = p.top + 'px';
-            }
-        });
-
-        const endDrag = (e) => {
-            if (!isDragging) return;
-            isDragging = false;
-            badge.style.cursor = 'grab';
-            try { badge.releasePointerCapture(e.pointerId); } catch (err) {}
-            if (hasMoved) {
-                const rect = badge.getBoundingClientRect();
-                state.pos = { left: Math.round(rect.left), top: Math.round(rect.top) };
-                saveState();
-            } else {
-                setEnabled(!state.enabled);
-            }
+        doc.body.appendChild(host);
+        const $ = (id) => shadow.getElementById(id);
+        ui = {
+            host, shadow,
+            pill: $('pill'), pillDot: $('pillDot'), pillLabel: $('pillLabel'),
+            pillApprove: $('pillApprove'), pillCred: $('pillCred'),
+            backdrop: $('backdrop'), closeBtn: $('closeBtn'),
+            headDot: $('headDot'), headVersion: $('headVersion'),
+            tabs: Array.from(shadow.querySelectorAll('.tab')),
+            views: { app: $('viewApp'), cred: $('viewCred'), logs: $('viewLogs') },
+            appRpcState: $('appRpcState'), appCount: $('appCount'),
+            appEnabled: $('appEnabled'), appDecision: $('appDecision'),
+            appLast: $('appLast'), appSplit: $('appSplit'), appReason: $('appReason'),
+            appScanBtn: $('appScanBtn'), appClearBtn: $('appClearBtn'),
+            credRpcState: $('credRpcState'), credCount: $('credCount'),
+            credUser: $('credUser'), credPass: $('credPass'), credEye: $('credEye'),
+            credEnabled: $('credEnabled'), credCross: $('credCross'),
+            credDom: $('credDom'), credStealth: $('credStealth'),
+            credSaveBtn: $('credSaveBtn'), credScanBtn: $('credScanBtn'),
+            logList: $('logList'), logCount: $('logCount'),
+            selfTestBtn: $('selfTestBtn'), resetDoneBtn: $('resetDoneBtn'), copyLogBtn: $('copyLogBtn'),
+            toast: $('toast'),
         };
 
-        badge.addEventListener('pointerup', endDrag);
-        badge.addEventListener('pointercancel', () => {
-            isDragging = false;
-            badge.style.cursor = 'grab';
-        });
+        // 初始值只在挂载和保存时写入，render 时不覆盖用户正在输入的内容。
+        ui.credUser.value = credCfg.username || '';
+        ui.credPass.value = credCfg.password || '';
+        ui.credEnabled.checked = credCfg.enabled !== false;
+        ui.credCross.checked = credCfg.crossSession !== false;
+        ui.credDom.checked = credCfg.domFallback !== false;
+        ui.credStealth.checked = credCfg.stealthDom !== false;
+        ui.appEnabled.checked = state.enabled !== false;
+        ui.appDecision.value = ['allow_always', 'allow_once', 'allow'].includes(state.decision) ? state.decision : 'allow_always';
 
-        badge.addEventListener('contextmenu', (e) => {
-            e.preventDefault();
-            state.count = 0;
-            state.rpcCount = 0;
-            state.domCount = 0;
-            state.lastRpcApprovedAt = 0;
-            state.lastRpcApprovedLabel = '';
-            lastActionSummary = '计数已清零';
-            saveState();
-            renderBadge();
-        });
-
-        doc.body.appendChild(badge);
-        badgeRefs = { el: badge, dotEl, labelEl, countEl };
-        return badgeRefs;
-    };
-
-    const renderBadge = () => {
-        if (!isTop || !doc.body || !isActiveGen()) return;
-        const refs = ensureBadge();
-        if (!refs) return;
-
-        const on = state.enabled;
-        const rpcOnline = !!G.rpcReady;
-        const lastRpcClock = formatClockTime(state.lastRpcApprovedAt);
-
-        // 原版配色（绿 / 灰），小圆点在原版尺寸内指示协议状态（薄荷绿=协议已连，柔琥珀=协议未连兜底中，灰=暂停）
-        refs.el.style.background = on
-            ? 'linear-gradient(135deg, rgba(16,185,129,0.92), rgba(5,150,105,0.92))'
-            : 'linear-gradient(135deg, rgba(75,85,99,0.9), rgba(55,65,81,0.9))';
-        refs.el.style.border = on
-            ? '1px solid rgba(167, 243, 208, 0.35)'
-            : '1px solid rgba(156, 163, 175, 0.25)';
-
-        refs.dotEl.style.background = on ? (rpcOnline ? '#a7f3d0' : (G.rpcConnecting ? '#93c5fd' : '#fde68a')) : '#9ca3af';
-        refs.dotEl.style.boxShadow = on
-            ? (rpcOnline ? '0 0 4px #a7f3d0' : (G.rpcConnecting ? '0 0 4px #93c5fd' : '0 0 4px #fde68a'))
-            : 'none';
-        refs.labelEl.textContent = on ? '自动' : '暂停';
-        refs.countEl.textContent = String(state.count);
-
-        const rpcStateLine = G.rpcConnecting
-            ? '协议连接中（等待恢复，暂不使用页面兜底）'
-            : (rpcOnline
-                ? '协议已连接（第一引擎主动查单中）'
-                : `协议未连接（${G.rpcStatusReason || '等待重连'}；DOM 第二引擎兜底中）`);
-        const lastRpcLine = lastRpcClock
-            ? `${lastRpcClock}${state.lastRpcApprovedLabel ? ' · ' + state.lastRpcApprovedLabel : ''}`
-            : '暂无';
-
-        refs.el.title = [
-            `Muse 自动审批 v${VERSION}（协议优先版）`,
-            `状态：${on ? '运行中' : '已暂停'} | ${rpcStateLine}`,
-            `最近协议批单：${lastRpcLine}`,
-            `累计批掉：${state.count} 次（协议 ${state.rpcCount} / 页面兜底 ${state.domCount}）`,
-            `最近动作：${lastActionSummary}`,
-            '操作：按住拖动 | 左键开关 | 右键清零',
-        ].join('\n');
-
-        if (detailPanel && detailPanel.isConnected && detailPanel.style.display !== 'none') {
-            updateDetailPanelContent();
+        // 胶囊位置：优先沿用审批 state.pos，其次沿用旧填密脚本的 GM 位置。
+        let initPos = null;
+        if (state.pos && typeof state.pos.left === 'number' && typeof state.pos.top === 'number') {
+            initPos = { x: state.pos.left, y: state.pos.top };
+        } else {
+            try {
+                const oldPos = (typeof GM_getValue === 'function') ? GM_getValue(CRED_POS_KEY, null) : null;
+                if (oldPos && typeof oldPos.x === 'number' && typeof oldPos.y === 'number') {
+                    initPos = { x: oldPos.x, y: oldPos.y };
+                }
+            } catch (e) {}
         }
+        if (!initPos) initPos = { x: (win.innerWidth || 1024) - 150, y: 16 };
+        const clamped = clampUiPosition(initPos.x, initPos.y, 140, 30);
+        ui.pill.style.left = clamped.x + 'px';
+        ui.pill.style.top = clamped.y + 'px';
+
+        let drag = null;
+        ui.pill.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return;
+            const rect = ui.pill.getBoundingClientRect();
+            drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: rect.left, oy: rect.top, moved: false };
+            try { ui.pill.setPointerCapture(e.pointerId); } catch (err) {}
+        });
+        ui.pill.addEventListener('pointermove', (e) => {
+            if (!drag || e.pointerId !== drag.id) return;
+            const dx = e.clientX - drag.sx;
+            const dy = e.clientY - drag.sy;
+            if (!drag.moved && Math.hypot(dx, dy) > 4) {
+                drag.moved = true;
+                ui.pill.classList.add('dragging');
+            }
+            if (!drag.moved) return;
+            const p = clampUiPosition(drag.ox + dx, drag.oy + dy, ui.pill.offsetWidth || 140, ui.pill.offsetHeight || 30);
+            ui.pill.style.left = p.x + 'px';
+            ui.pill.style.top = p.y + 'px';
+        });
+        const endDrag = (e) => {
+            if (!drag || e.pointerId !== drag.id) return;
+            const moved = drag.moved;
+            drag = null;
+            ui.pill.classList.remove('dragging');
+            try { ui.pill.releasePointerCapture(e.pointerId); } catch (err) {}
+            if (moved) {
+                const rect = ui.pill.getBoundingClientRect();
+                state.pos = { left: Math.round(rect.left), top: Math.round(rect.top) };
+                saveState();
+                try { if (typeof GM_setValue === 'function') GM_setValue(CRED_POS_KEY, { x: state.pos.left, y: state.pos.top }); } catch (err) {}
+            } else {
+                setPanelOpen(!panelOpen);
+            }
+        };
+        ui.pill.addEventListener('pointerup', endDrag);
+        ui.pill.addEventListener('pointercancel', () => {
+            drag = null;
+            ui.pill.classList.remove('dragging');
+        });
+        ui.pill.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            resetCounts();
+            pushLog('INFO', '计数已清零（已处理卡片记录保留）', '系统');
+        });
+
+        ui.closeBtn.addEventListener('click', () => setPanelOpen(false));
+        ui.backdrop.addEventListener('click', (e) => { if (e.target === ui.backdrop) setPanelOpen(false); });
+        ui.tabs.forEach((tab) => {
+            tab.addEventListener('click', () => {
+                activeTab = tab.getAttribute('data-tab') || 'app';
+                renderTabs();
+            });
+        });
+
+        ui.appEnabled.addEventListener('change', () => {
+            setEnabled(!!ui.appEnabled.checked);
+            pushLog('INFO', state.enabled ? '已启用自动审批' : '已暂停自动审批', '审批');
+        });
+        ui.appDecision.addEventListener('change', () => {
+            const val = ui.appDecision.value;
+            if (['allow_always', 'allow_once', 'allow'].includes(val)) {
+                state.decision = val;
+                saveState();
+                pushLog('INFO', `审批档位已切换为 ${val}`, '审批');
+            }
+        });
+        ui.appScanBtn.addEventListener('click', () => {
+            pushLog('INFO', '已触发审批扫描', '审批');
+            wakeRpcSoon();
+            domScan();
+        });
+        ui.appClearBtn.addEventListener('click', () => {
+            resetCounts();
+            pushLog('INFO', '审批计数已清零', '审批');
+        });
+
+        ui.credEye.addEventListener('click', () => {
+            ui.credPass.type = ui.credPass.type === 'password' ? 'text' : 'password';
+        });
+        ui.credSaveBtn.addEventListener('click', () => {
+            credCfg.username = ui.credUser.value.trim();
+            credCfg.password = ui.credPass.value;
+            credCfg.enabled = !!ui.credEnabled.checked;
+            credCfg.crossSession = !!ui.credCross.checked;
+            credCfg.domFallback = !!ui.credDom.checked;
+            credCfg.stealthDom = !!ui.credStealth.checked;
+            credSaveCfg();
+            addLog('INFO', `配置已保存 · 启用=${credCfg.enabled} · 跨会话=${credCfg.crossSession} · DOM兜底=${credCfg.domFallback}`);
+            ui.credSaveBtn.classList.add('saved');
+            ui.credSaveBtn.textContent = '✓ 已保存';
+            setTimeout(() => {
+                if (ui) {
+                    ui.credSaveBtn.classList.remove('saved');
+                    ui.credSaveBtn.textContent = '保存并扫描';
+                }
+            }, 1400);
+            renderUI();
+            scanAll('manual_save');
+        });
+        ui.credScanBtn.addEventListener('click', () => {
+            pushLog('INFO', '已触发填密扫描', '填密');
+            scanAll('manual_btn');
+        });
+
+        ui.selfTestBtn.addEventListener('click', () => { runSelfTest(); });
+        ui.resetDoneBtn.addEventListener('click', () => { credResetDone(); });
+        ui.copyLogBtn.addEventListener('click', async () => {
+            const text = uiLogs.map((l) => `[${l.ts}] [${l.src}] [${l.level}] ${l.msg}`).join('\n') || '暂无日志';
+            try {
+                const clip = win.navigator && win.navigator.clipboard;
+                if (clip && typeof clip.writeText === 'function') await clip.writeText(text);
+                ui.copyLogBtn.textContent = '✓ 已复制';
+                setTimeout(() => { if (ui) ui.copyLogBtn.textContent = '复制日志'; }, 1200);
+            } catch (e) {}
+        });
+
+        uiKeydownHandler = (e) => {
+            if (e.key === 'Escape' && panelOpen) setPanelOpen(false);
+            if (e.altKey && !e.ctrlKey && !e.metaKey && String(e.key || '').toLowerCase() === 'p') {
+                e.preventDefault();
+                setPanelOpen(!panelOpen);
+            }
+        };
+        win.addEventListener('keydown', uiKeydownHandler);
+
+        renderTabs();
+        renderUI();
     };
+
+    function renderTabs() {
+        if (!ui) return;
+        ui.tabs.forEach((tab) => {
+            tab.classList.toggle('active', (tab.getAttribute('data-tab') || '') === activeTab);
+        });
+        for (const key of Object.keys(ui.views)) {
+            const view = ui.views[key];
+            if (view) view.classList.toggle('active', key === activeTab);
+        }
+    }
+
+    function renderLogs() {
+        if (!ui || !ui.logList) return;
+        if (ui.logCount) ui.logCount.textContent = String(uiLogs.length);
+        ui.logList.textContent = '';
+        if (!uiLogs.length) {
+            const empty = doc.createElement('div');
+            empty.className = 'log-empty';
+            empty.textContent = '暂无运行记录';
+            ui.logList.appendChild(empty);
+            return;
+        }
+        const frag = doc.createDocumentFragment();
+        for (const item of uiLogs) {
+            const row = doc.createElement('div');
+            row.className = 'log-item';
+            const ts = doc.createElement('span');
+            ts.className = 'log-ts';
+            ts.textContent = item.ts;
+            const tag = doc.createElement('span');
+            tag.className = `tag tag-${item.level}`;
+            tag.textContent = item.level;
+            const src = doc.createElement('span');
+            src.className = 'log-src';
+            src.textContent = item.src;
+            const msg = doc.createElement('span');
+            msg.className = 'log-msg';
+            msg.textContent = item.msg;
+            row.append(ts, tag, src, msg);
+            frag.appendChild(row);
+        }
+        ui.logList.appendChild(frag);
+    }
+
+    function mountUI() {
+        if (!isTop || !doc.body) return;
+        cleanupLegacyBadgesOnce();
+        if (!ui) buildUnifiedUI();
+        renderUI();
+    }
+
+    function unmountUI() {
+        if (uiKeydownHandler) {
+            try { win.removeEventListener('keydown', uiKeydownHandler); } catch (e) {}
+            uiKeydownHandler = null;
+        }
+        if (ui && ui.host && ui.host.isConnected) ui.host.remove();
+        ui = null;
+        panelOpen = false;
+        clearErrorToast(true);
+    }
+
+    function setPanelOpen(next) {
+        mountUI();
+        panelOpen = !!next;
+        renderUI();
+    }
+
+    function resetCounts() {
+        state.count = 0;
+        state.rpcCount = 0;
+        state.domCount = 0;
+        state.lastRpcApprovedAt = 0;
+        state.lastRpcApprovedLabel = '';
+        lastActionSummary = '计数已清零';
+        credHandledCount = 0;
+        credRecentSubmittedUrls.clear();
+        saveState();
+        renderUI();
+    }
+
+    function renderUI() {
+        if (!ui) return;
+        if (ui.backdrop) ui.backdrop.classList.toggle('open', panelOpen);
+
+        const appOn = !!state.enabled;
+        const credOn = !!credCfg.enabled && !!(credCfg.username && credCfg.password);
+        const appRpcOk = !appOn || !!G.rpcReady;
+        const credRpcOk = !credOn || !!credRpcReady;
+        let dotCls = 'off';
+        if (appOn || credOn) dotCls = (appRpcOk && credRpcOk) ? 'ok' : 'warn';
+
+        ui.pillDot.className = `dot ${dotCls}`;
+        if (ui.headDot) ui.headDot.className = `dot ${dotCls}`;
+        ui.pillLabel.textContent = (appOn || credOn) ? 'Muse' : '暂停';
+        ui.pillApprove.textContent = String(state.count || 0);
+        ui.pillCred.textContent = String(credHandledCount || 0);
+        ui.pill.classList.toggle('dragging', false);
+
+        if (ui.appEnabled) ui.appEnabled.checked = appOn;
+        if (ui.appDecision) {
+            const want = ['allow_always', 'allow_once', 'allow'].includes(state.decision) ? state.decision : 'allow_always';
+            if (doc.activeElement !== ui.appDecision || panelOpen === false) ui.appDecision.value = want;
+        }
+
+        // 审批状态
+        const appStateText = !appOn
+            ? '已暂停'
+            : (G.rpcConnecting ? '连接中'
+                : (G.rpcReady ? '已连接' : '未连接（兜底中）'));
+        if (ui.appRpcState) {
+            ui.appRpcState.textContent = appStateText;
+            ui.appRpcState.className = `v ${!appOn ? 'off' : (G.rpcReady ? 'ok' : 'warn')}`;
+        }
+        if (ui.appCount) ui.appCount.textContent = String(state.count || 0);
+        if (ui.appSplit) ui.appSplit.textContent = `${state.rpcCount || 0} / ${state.domCount || 0}`;
+        if (ui.appLast) ui.appLast.textContent = lastActionSummary || '暂无';
+        if (ui.appReason) {
+            let reason = '等待 HatchRpc 通道';
+            if (!appOn) reason = '自动审批已暂停（可在上方开关恢复）';
+            else if (G.rpcReady) reason = '协议已连接，主动查询待批项';
+            else if (G.rpcStatusReason) reason = G.rpcStatusReason;
+            ui.appReason.textContent = reason;
+        }
+
+        // 填密状态
+        let credStateText;
+        if (!credCfg.enabled) credStateText = '已暂停';
+        else if (!(credCfg.username && credCfg.password)) credStateText = '未配置账密';
+        else if (credRpcReady) credStateText = '已连接';
+        else credStateText = '未连接（DOM兜底）';
+        if (ui.credRpcState) {
+            ui.credRpcState.textContent = credStateText;
+            ui.credRpcState.className = `v ${!credCfg.enabled ? 'off' : (credRpcReady ? 'ok' : 'warn')}`;
+        }
+        if (ui.credCount) ui.credCount.textContent = String(credHandledCount || 0);
+        if (ui.logCount) ui.logCount.textContent = String(uiLogs.length);
+
+        renderLogs();
+    }
+
+    // 兼容旧审批代码的调用名
+    function renderBadge() {
+        renderUI();
+    }
 
     const recordApproved = (source, detailText) => {
         if (!isActiveGen()) return;
@@ -603,7 +850,7 @@
             }
             lastActionSummary = summary;
             saveState();
-            renderBadge();
+            renderUI();
         } else {
             try {
                 win.top.postMessage({
@@ -653,20 +900,18 @@
                     if (typeof next.domCount === 'number') state.domCount = next.domCount;
                     if (typeof next.lastRpcApprovedAt === 'number') state.lastRpcApprovedAt = next.lastRpcApprovedAt;
                     if (typeof next.lastRpcApprovedLabel === 'string') state.lastRpcApprovedLabel = next.lastRpcApprovedLabel;
-                    renderBadge();
+                    renderUI();
                 }
             }
         } catch (err) {}
     };
 
     const onResize = () => {
-        if (!badgeRefs || !badgeRefs.el || !badgeRefs.el.isConnected) return;
-        if (badgeRefs.el.style.left) {
-            const rect = badgeRefs.el.getBoundingClientRect();
-            const p = clampBadgePosition(badgeRefs.el, rect.left, rect.top);
-            badgeRefs.el.style.left = p.left + 'px';
-            badgeRefs.el.style.top = p.top + 'px';
-        }
+        if (!ui || !ui.pill || !ui.pill.isConnected) return;
+        const rect = ui.pill.getBoundingClientRect();
+        const p = clampUiPosition(rect.left, rect.top, ui.pill.offsetWidth || 140, ui.pill.offsetHeight || 30);
+        ui.pill.style.left = p.x + 'px';
+        ui.pill.style.top = p.y + 'px';
     };
 
     // =========================================================================
@@ -732,62 +977,85 @@
     }
 
     function collectFiberContexts() {
-        const roots = findRootFibers();
-        if (!roots.length) return [];
-        const out = [];
-        const seen = new Set();
-        const stack = [...roots].reverse();
-        let guard = 0;
-        while (stack.length && guard++ < 200000) {
-            const f = stack.pop();
-            if (!f || typeof f !== 'object' || seen.has(f)) continue;
-            seen.add(f);
+        const collectFrom = (startFibers, out, seenVals) => {
+            if (!startFibers.length) return;
+            const seen = new Set();
+            const stack = [...startFibers].reverse();
+            let guard = 0;
+            const pushValue = (v, source) => {
+                if (!v || (typeof v !== 'object' && typeof v !== 'function')) return;
+                if (seenVals.has(v)) return;
+                seenVals.add(v);
+                out.push({ value: v, source });
+            };
+            while (stack.length && guard++ < 200000) {
+                const f = stack.pop();
+                if (!f || typeof f !== 'object' || seen.has(f)) continue;
+                seen.add(f);
 
-            // 路径 1：Consumer dependencies.firstContext 链（避开已重置的 context._currentValue）
-            const deps = f.dependencies;
-            if (deps && deps.firstContext) {
-                let c = deps.firstContext;
-                let n = 0;
-                while (c && n++ < 200) {
-                    if (c.memoizedValue !== undefined) {
-                        out.push({ value: c.memoizedValue, source: 'consumer' });
+                // 路径 1：Consumer dependencies.firstContext 链（避开已重置的 context._currentValue）
+                const deps = f.dependencies;
+                if (deps && deps.firstContext) {
+                    let c = deps.firstContext;
+                    let n = 0;
+                    while (c && n++ < 200) {
+                        if (c.memoizedValue !== undefined) pushValue(c.memoizedValue, 'consumer');
+                        c = c.next;
                     }
-                    c = c.next;
                 }
-            }
 
-            // 路径 2：Provider memoizedProps.value（兼容 React 18 Provider 与 React 19 Context 组件）
-            const fType = f.type;
-            if (fType && typeof fType === 'object' && ('_context' in fType || '_currentValue' in fType)) {
-                if (f.memoizedProps && 'value' in f.memoizedProps && f.memoizedProps.value !== undefined) {
-                    out.push({ value: f.memoizedProps.value, source: 'provider' });
+                // 路径 2：Provider memoizedProps.value（React 18 Provider / React 19 Context 组件）
+                const fType = f.type;
+                if (fType && typeof fType === 'object' && ('_context' in fType || '_currentValue' in fType)) {
+                    if (f.memoizedProps && 'value' in f.memoizedProps && f.memoizedProps.value !== undefined) {
+                        pushValue(f.memoizedProps.value, 'provider');
+                    }
                 }
-            }
 
-            if (f.child) stack.push(f.child);
-            if (f.sibling) stack.push(f.sibling);
-        }
+                // 路径 3：直接挂在任意 fiber.memoizedProps.value 上的 HatchRpc（v2.4.0 实测路径）
+                if (f.memoizedProps && f.memoizedProps.value !== undefined) {
+                    pushValue(f.memoizedProps.value, 'fiber-value');
+                }
+
+                if (f.return) stack.push(f.return);
+                if (f.child) stack.push(f.child);
+                if (f.sibling) stack.push(f.sibling);
+            }
+        };
+
+        const out = [];
+        const seenVals = new Set();
+        const roots = findRootFibers();
+        collectFrom(roots, out, seenVals);
+        if (out.some((c) => c.value && typeof c.value.sendRequest === 'function')) return out;
+
+        // React 根树未命中候选时，再按旧版 v2.4.0 的方式从 DOM 元素的 React 属性补充扫描。
+        const extra = [];
+        try {
+            const all = doc.querySelectorAll('body *');
+            const limit = Math.min(all.length, 3000);
+            for (let i = 0; i < limit; i++) {
+                const f = fiberOf(all[i]);
+                if (f) extra.push(f);
+            }
+        } catch (e) {}
+        collectFrom(extra, out, seenVals);
         return out;
     }
 
     function isRpcCtx(v) {
-        if (!v || typeof v !== 'object' || typeof v.sendRequest !== 'function') return false;
-        let score = 0;
-        if ('gatewayUrl' in v) score++;
-        if ('ensureLiveConnection' in v) score++;
-        if ('connectionState' in v) score++;
-        if ('connectionAuthority' in v) score++;
-        if ('isReady' in v) score++;
-        return score >= 2;
+        // 放宽判定：真实页面上的 HatchRpc 只保证有 sendRequest；不再因缺少 gatewayUrl 等成对字段而漏检。
+        if (!v || (typeof v !== 'object' && typeof v !== 'function')) return false;
+        return typeof v.sendRequest === 'function';
     }
 
     function isUsableRpcCtx(v) {
         if (!isRpcCtx(v)) return false;
-        if (v.connectionState === 'disconnected' || v.connectionState === 'closed' || v.connectionState === 'error') {
-            return false;
-        }
+        const st = String(v.connectionState || '').toLowerCase();
+        if (st === 'disconnected' || st === 'closed' || st === 'error') return false;
         if ('isReady' in v) return v.isReady === true;
-        return v.connectionState === 'connected';
+        if (st) return st === 'connected';
+        return true;
     }
 
     function invalidateRpcCtx({ preserveReady = false } = {}) {
@@ -817,6 +1085,7 @@
         }
 
         const candidates = collectFiberContexts().filter((c) => isRpcCtx(c.value));
+        G.rpcCandidates = candidates.map((c) => c.value);
         G.scanAt = now;
         if (!candidates.length) {
             G.scanRes = null;
@@ -857,6 +1126,16 @@
         });
     }
 
+    function toPageRealm(obj) {
+        if (obj === undefined) return undefined;
+        if (obj === null || typeof obj !== 'object') return obj;
+        try {
+            return win.JSON.parse(win.JSON.stringify(obj));
+        } catch (e) {
+            return obj;
+        }
+    }
+
     async function rpcCall(method, payload, opts) {
         let ctx = findRpcCtx({ allowPending: true });
         if (!ctx) {
@@ -864,21 +1143,46 @@
         }
         if (!isUsableRpcCtx(ctx)) {
             if (typeof ctx.ensureLiveConnection === 'function') {
-                await withTimeout(Promise.resolve().then(() => ctx.ensureLiveConnection()), 6000, 'ensureLiveConnection');
+                try {
+                    await withTimeout(Promise.resolve().then(() => ctx.ensureLiveConnection()), 6000, 'ensureLiveConnection');
+                    const refreshed = findRpcCtx({ allowPending: true });
+                    if (refreshed) ctx = refreshed;
+                } catch (wakeErr) {
+                    // 握手失败交给上层退避；这里不再重复抛出新异常
+                }
             }
-            const refreshed = findRpcCtx({ allowPending: true });
-            if (refreshed) ctx = refreshed;
         }
         if (!isUsableRpcCtx(ctx)) {
             throw new Error('HatchRpc is not ready');
         }
-        const finalOpts = { ...getTargetOpts(ctx), ...(opts || {}) };
+
+        const targets = [ctx];
+        try {
+            for (const c of G.rpcCandidates || []) {
+                if (c && c !== ctx && typeof c.sendRequest === 'function') targets.push(c);
+            }
+        } catch (e) {}
+
         const timeoutMs = method === 'egress.approval.decide' ? 12000 : 8000;
-        return withTimeout(
-            Promise.resolve().then(() => ctx.sendRequest(method, payload ?? {}, finalOpts)),
-            timeoutMs,
-            method
-        );
+        let lastErr = null;
+        for (const target of targets) {
+            if (target !== ctx && !isUsableRpcCtx(target)) continue;
+            const params = toPageRealm(payload === undefined || payload === null ? {} : payload);
+            const finalOpts = toPageRealm({ ...getTargetOpts(target), ...(opts || {}) });
+            try {
+                // 显式保留 target 作为 this，避免解构/代理导致 e[i] is not a function
+                return await withTimeout(
+                    Promise.resolve().then(() => target.sendRequest.call(target, String(method), params, finalOpts)),
+                    timeoutMs,
+                    method
+                );
+            } catch (e) {
+                lastErr = e;
+                const msg = String((e && e.message) || e);
+                if (!/is not a function/i.test(msg)) throw e;
+            }
+        }
+        throw lastErr || new Error('HatchRpc sendRequest unavailable');
     }
 
     function isConnectionError(err) {
@@ -1028,6 +1332,7 @@
         G.rpcLog.push({ id, title: entry.title, decision: entry.decision, ok: true, verified: true, at: Date.now() });
         if (G.rpcLog.length > 200) G.rpcLog.shift();
         recordApproved('rpc', `${tierLabel}${entry.title ? ' · ' + entry.title : ''}`);
+        pushLog('OK', `审批已确认：${tierLabel}${entry.title ? ' · ' + entry.title : ''}`, '审批');
         console.log(TAG, `✓ [对账确认 ${tierLabel}]`, id, entry.title);
     }
 
@@ -1046,6 +1351,7 @@
                 G.rpcLog.push({ id, title: entry.title, ok: false, error: '对账未通过：批单后仍在待批名单', at: now });
                 if (G.rpcLog.length > 200) G.rpcLog.shift();
                 console.warn(TAG, '⚠ [对账未通过，稍后重试]', id, entry.title);
+                pushLog('WARN', `对账未通过，稍后重试：${entry.title || id}`, '审批');
             }
         }
     }
@@ -1099,6 +1405,7 @@
                 `⚠ [协议线异常 #${rpcSameErrCount}] ${reason}（${retrySec}s 后自动重试，期间 DOM 第二引擎兜底）`
             );
             showErrorToast('协议线', reason);
+            pushLog('WARN', `协议线异常：${reason}（${retrySec}s 后重试）`, '审批');
         }
         renderBadge();
     }
@@ -1121,6 +1428,7 @@
         }
         if (wasOffline) {
             console.log(TAG, '✓ [协议线已连接] 第一引擎主动轮询 egress.approvals 中');
+            pushLog('OK', '协议线已连接，开始主动查单', '审批');
         }
     }
 
@@ -1487,7 +1795,7 @@
         let cur = el;
         let steps = 0;
         while (cur && steps++ < 15) {
-            if (cur.id === BADGE_ID) return true;
+            if (cur.id === UI_HOST_ID || (cur.getAttribute && cur.getAttribute('data-muse-ui') === '1')) return true;
             try {
                 if (cur.matches && cur.matches(FORBIDDEN_ANCESTOR_SELECTOR)) return true;
             } catch (e) {}
@@ -1769,7 +2077,7 @@
             if (typeof el.click === 'function') {
                 el.click();
             } else {
-                el.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
+                el.dispatchEvent(new win.Event('click', { bubbles: true, cancelable: true }));
             }
         } catch (e) {}
     }
@@ -1806,6 +2114,7 @@
                 if (G.domLog.length > 200) G.domLog.shift();
                 recordApproved('dom', rawText);
                 console.log(TAG, `✓ [页面精点 T${tier}] 已生效「${rawText}」(${clue})`);
+                pushLog('DOM', `页面审批点击已生效：「${rawText}」`, '审批');
                 return;
             }
 
@@ -1822,16 +2131,1194 @@
                 if (G.domLog.length > 200) G.domLog.shift();
                 console.warn(TAG, `⚠ [页面精点未生效#${fails}]「${rawText}」，不计入通过数，按冷却策略重试`);
                 showErrorToast('兜底线', `点击「${rawText}」未生效，稍后自动重试`);
+                pushLog('WARN', `页面审批点击未生效：「${rawText}」`, '审批');
             }
         };
 
         scheduleCheck(check, checkpoints[0]);
     }
 
+
+    // =========================================================================
+    // 引擎 C：HatchRpc 静默填密（协议优先 + 跨会话 + 隐身 DOM 兜底）
+    // 存储键沿用 v2.4.0：muse_rpc_cred_cfg_v2 / muse_rpc_cred_done_v22 / muse_rpc_cred_pos_v2
+    // =========================================================================
+    const CRED_CFG_KEY = 'muse_rpc_cred_cfg_v2';
+    const CRED_DONE_KEY = 'muse_rpc_cred_done_v22';
+    const CRED_POS_KEY = 'muse_rpc_cred_pos_v2';
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const WIDGET_TAG_RE = /\[\[hatch_widget:([A-Za-z0-9._:-]+)\]\]/g;
+    const DONE_CARD_RE = /已保存|已登录|登录信息已保存|saved|signed\s*in/i;
+    const NEG_BTN_RE = /取消|关闭|返回|跳过|删除|显示|隐藏|查看|复制|生成|1password|google|apple|passkey|cancel|close|back|skip|delete|show|hide|copy|generate/i;
+    const STRONG_SUBMIT_RE = /^(输入|下一步|继续|保存|确定|确认|提交|完成|创建|保存密码|保存凭据|创建密码|登录|next|continue|save|confirm|submit|done|create|save password|sign in|log in)$/i;
+    const LOOSE_SUBMIT_RE = /输入|下一步|继续|保存|确定|确认|提交|完成|创建|next|continue|save|confirm|submit/i;
+    const CRED_BOOT_TIME = Date.now();
+
+    const CRED_DEFAULT_CFG = {
+        enabled: true,
+        crossSession: true,
+        domFallback: true,
+        stealthDom: true,
+        dryRun: false,
+        showPill: true,
+        username: '',
+        password: '',
+        pollMs: 2200,
+        maxExtraSessions: 20,
+    };
+
+    function credLoadCfg() {
+        try {
+            const saved = credStoreGet(CRED_CFG_KEY, {});
+            return { ...CRED_DEFAULT_CFG, ...(saved && typeof saved === 'object' ? saved : {}) };
+        } catch (e) {
+            return { ...CRED_DEFAULT_CFG };
+        }
+    }
+
+    function credSaveCfg() {
+        try {
+            credStoreSet(CRED_CFG_KEY, credCfg);
+        } catch (e) {}
+    }
+
+    // GM 存储优先；在 F12 控制台直接注入（没有 GM_*）的环境下降级到本页 localStorage。
+    function credStoreGet(key, fallback) {
+        try {
+            if (typeof GM_getValue === 'function') return GM_getValue(key, fallback);
+        } catch (e) {}
+        try {
+            const raw = win.localStorage.getItem('__muse_cred__' + key);
+            return raw == null ? fallback : JSON.parse(raw);
+        } catch (e) {
+            return fallback;
+        }
+    }
+
+    function credStoreSet(key, value) {
+        let saved = false;
+        try {
+            if (typeof GM_setValue === 'function') {
+                GM_setValue(key, value);
+                saved = true;
+            }
+        } catch (e) {}
+        if (!saved) {
+            try { win.localStorage.setItem('__muse_cred__' + key, JSON.stringify(value)); } catch (e) {}
+        }
+    }
+
+    let credCfg = credLoadCfg();
+
+    // 一次性迁移：v7.4.0 曾把通用账密存在 localStorage 的 autoFill* 字段里。
+    // 迁移到油猴隔离存储后立即从 localStorage 清除，避免明文长期留在页面存储。
+    if ((!credCfg.username || !credCfg.password) && (state.autoFillAccount || state.autoFillPassword)) {
+        credCfg.username = credCfg.username || state.autoFillAccount || '';
+        credCfg.password = credCfg.password || state.autoFillPassword || '';
+        credSaveCfg();
+        state.autoFillAccount = '';
+        state.autoFillPassword = '';
+        saveState();
+    }
+
+    function credLoadDoneMap() {
+        try {
+            const m = credStoreGet(CRED_DONE_KEY, {});
+            return m && typeof m === 'object' ? m : {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    function credMarkDone(key, meta) {
+        const map = credLoadDoneMap();
+        map[key] = { at: Date.now(), ...(meta || {}) };
+        const keys = Object.keys(map);
+        if (keys.length > 600) {
+            keys
+                .sort((a, b) => ((map[a] && map[a].at) || 0) - ((map[b] && map[b].at) || 0))
+                .slice(0, keys.length - 600)
+                .forEach((k) => delete map[k]);
+        }
+        try {
+            credStoreSet(CRED_DONE_KEY, map);
+        } catch (e) {}
+    }
+
+    function credResetDone() {
+        try {
+            credStoreSet(CRED_DONE_KEY, {});
+        } catch (e) {}
+        credFailMap.clear();
+        credRecentSubmittedUrls.clear();
+        credLoggedOnceKeys.clear();
+        addLog('INFO', '已重置已处理卡片记录');
+    }
+
+    function credIsCardDone(doneMap, card) {
+        if (doneMap[card.key]) return true;
+        for (const k of Object.keys(doneMap)) {
+            const meta = doneMap[k];
+            if (meta && meta.pageUrl === card.pageUrl) return true;
+            if (typeof k === 'string' && k.endsWith('::' + card.pageUrl)) return true;
+        }
+        return false;
+    }
+
+    function shortHash(str) {
+        let h = 2166136261;
+        const s = String(str || '');
+        for (let i = 0; i < s.length; i++) {
+            h ^= s.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+        return (h >>> 0).toString(36);
+    }
+
+    function makeCardKey(pageUrl, captureAuth, sessionId, widgetId) {
+        if (captureAuth) return `auth::${shortHash(captureAuth)}::${pageUrl}`;
+        return `card::${sessionId || 'main'}::${widgetId || 'dom'}::${pageUrl}`;
+    }
+
+    function makeUuid() {
+        try {
+            if (win.crypto && typeof win.crypto.randomUUID === 'function') return win.crypto.randomUUID();
+            if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+        } catch (e) {}
+        return `rc-${Date.now()}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
+    }
+
+    function formatErr(err) {
+        const msg = (err && err.message) || String(err);
+        const stackLine = String((err && err.stack) || '')
+            .split('\n')
+            .map((s) => s.trim())
+            .filter((s) => s && !s.includes(msg))
+            .slice(0, 2)
+            .join(' <- ');
+        return stackLine ? `${msg} | ${stackLine.slice(0, 140)}` : msg;
+    }
+
+    let credScanning = false;
+    let credRpcReady = false;
+    let credHandledCount = 0;
+    let credExtraSessionIds = [];
+    let credPrimarySessionId = null;
+    let credExtraCursor = 0;
+    const credDiscoveredSessionIds = new Set();
+    let credLastSessionsFetchAt = 0;
+    let credFirstRemoteScanDone = false;
+    let credLastWarnNoCredAt = 0;
+    const credInFlight = new Set();
+    const credInFlightUrls = new Set();
+    const credFailMap = new Map();
+    const credRecentSubmittedUrls = new Map();
+    const credDomClickedCards = new WeakSet();
+    const credLoggedOnceKeys = new Set();
+    let credBoundRpc = null;
+    let credEventUnsubs = [];
+    let credPollTimer = null;
+    let credDialogTimer = null;
+    let credBootTimer = null;
+    let credRescanTimer = null;
+
+    let credActiveDialogEl = null;
+    let credDialogStepCount = 0;
+    let credLastDialogActAt = 0;
+    let credDialogBusy = false;
+    let credStealthTimer = null;
+    let credStealthOwned = false;
+    let credActiveDomCard = null;
+
+    function addLog(level, msg) {
+        pushLog(level, msg, '填密');
+    }
+
+    function logOnce(key, level, msg) {
+        if (credLoggedOnceKeys.has(key)) return;
+        credLoggedOnceKeys.add(key);
+        addLog(level, msg);
+    }
+
+    function getCurrentThreadId() {
+        const m = win.location.pathname.match(/\/thread\/([^/?#]+)/);
+        return m && UUID_RE.test(m[1]) ? m[1] : null;
+    }
+
+    function sleep(ms) {
+        return new Promise((r) => setTimeout(r, ms));
+    }
+
+    function isVisible(el) {
+        if (!el || !el.isConnected) return false;
+        const style = win.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 1 && rect.height > 1;
+    }
+
+    function isDisabled(el) {
+        if (!el) return true;
+        return Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('disabled'));
+    }
+
+    // ==================== 隐身遮罩控制 ====================
+    function enableStealth() {
+        if (!credCfg.stealthDom) return;
+        if (!doc.getElementById('muse-cred-stealth-style')) {
+            const st = doc.createElement('style');
+            st.id = 'muse-cred-stealth-style';
+            st.textContent = `
+                html.__muse_cred_stealth__ [role="dialog"],
+                html.__muse_cred_stealth__ dialog[open],
+                html.__muse_cred_stealth__ [aria-modal="true"],
+                html.__muse_cred_stealth__ [data-radix-dialog-overlay],
+                html.__muse_cred_stealth__ [data-slot="dialog-overlay"],
+                html.__muse_cred_stealth__ [data-radix-portal] [data-state="open"] {
+                    opacity: 0 !important;
+                    pointer-events: none !important;
+                    transition: none !important;
+                }
+            `;
+            (doc.head || doc.documentElement).appendChild(st);
+        }
+        credStealthOwned = true;
+        doc.documentElement.classList.add('__muse_cred_stealth__');
+        clearTimeout(credStealthTimer);
+        credStealthTimer = setTimeout(disableStealth, 3500);
+    }
+
+    function disableStealth() {
+        clearTimeout(credStealthTimer);
+        credStealthTimer = null;
+        credStealthOwned = false;
+        try { doc.documentElement.classList.remove('__muse_cred_stealth__'); } catch (e) {}
+    }
+
+    // ==================== 页面根集合（含已捕获 / 开放的 Shadow DOM） ====================
+    function credCollectRoots() {
+        const roots = [];
+        const add = (r) => {
+            if (!r || roots.includes(r)) return;
+            try {
+                const host = r.host;
+                if (host && host.getAttribute && host.getAttribute('data-muse-ui') === '1') return;
+                if (host && String(host.id || '').startsWith('muse-')) return;
+            } catch (e) {}
+            roots.push(r);
+        };
+        add(doc);
+        try { for (const sr of getActiveShadowRoots()) add(sr); } catch (e) {}
+        const visit = (root) => {
+            if (!root || !root.querySelectorAll) return;
+            let nodes;
+            try { nodes = root.querySelectorAll('*'); } catch (e) { return; }
+            for (let i = 0; i < nodes.length; i++) {
+                const sr = nodes[i].shadowRoot;
+                if (sr) {
+                    add(sr);
+                    visit(sr);
+                }
+            }
+        };
+        for (const r of roots.slice()) visit(r);
+        return roots;
+    }
+
+    function parseCredentialUrl(rawUrl) {
+        try {
+            const u = new win.URL(rawUrl, win.location.origin);
+            if (!/\/connect\/browser-credentials\b/i.test(u.pathname)) return null;
+            const params = {};
+            const rawHash = (u.hash || '').replace(/^#/, '');
+            for (const part of rawHash.split('&')) {
+                if (!part) continue;
+                const eq = part.indexOf('=');
+                const k = eq === -1 ? part : part.slice(0, eq);
+                const v = eq === -1 ? '' : part.slice(eq + 1);
+                try { params[decodeURIComponent(k)] = decodeURIComponent(v); } catch { params[k] = v; }
+            }
+            for (const [k, v] of u.searchParams.entries()) {
+                if (!(k in params)) params[k] = v;
+            }
+            return params;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function findCredentialUrlEntries(root) {
+        const found = [];
+        const seen = new WeakSet();
+        const walk = (node, host, depth) => {
+            if (!node || depth > 8) return;
+            if (typeof node === 'string') {
+                if (/\/connect\/browser-credentials\b/i.test(node)) {
+                    found.push({ url: node, host: host || {} });
+                }
+                return;
+            }
+            if (typeof node !== 'object' || seen.has(node)) return;
+            seen.add(node);
+            if (Array.isArray(node)) {
+                for (const item of node) walk(item, host, depth + 1);
+            } else {
+                for (const k of Object.keys(node)) {
+                    walk(node[k], node, depth + 1);
+                }
+            }
+        };
+        walk(root, root, 0);
+        return found;
+    }
+
+    function isWidgetCompleted(w) {
+        const objs = [w, w && w.state, w && w.state && w.state.data, w && w.data, w && w.data && w.data.state, w && w.data && w.data.data];
+        for (const o of objs) {
+            if (!o || typeof o !== 'object') continue;
+            if (
+                o.completed === true || o.saved === true || o.saved_to_storage === true ||
+                o.savedToStorage === true || o.submitted === true || o.dismissed === true ||
+                o.cancelled === true || o.canceled === true || o.credential_capture_completed === true
+            ) return true;
+            if (
+                (typeof o.credential_id === 'string' && o.credential_id.length > 0) ||
+                (typeof o.credentialId === 'string' && o.credentialId.length > 0)
+            ) return true;
+            const st = String(o.status || o.state || o.outcome || '').toLowerCase();
+            if ([
+                'completed', 'saved', 'submitted', 'success', 'succeeded',
+                'done', 'cancelled', 'canceled', 'dismissed', 'expired', 'fulfilled'
+            ].includes(st)) return true;
+        }
+        return false;
+    }
+
+    function extractWidgetIdsFromText(text) {
+        const ids = [];
+        if (typeof text !== 'string') return ids;
+        WIDGET_TAG_RE.lastIndex = 0;
+        let m;
+        while ((m = WIDGET_TAG_RE.exec(text)) !== null) ids.push(m[1]);
+        return ids;
+    }
+
+    function normalizeTs(raw) {
+        const n = Number(raw || 0);
+        if (!Number.isFinite(n) || n <= 0) return 0;
+        return n < 1e12 ? n * 1000 : n;
+    }
+
+    function collectSessionIdsFromEvents(events) {
+        const cur = getCurrentThreadId();
+        for (const evt of events || []) {
+            const cid = evt && evt.chat_context && evt.chat_context.chat_id || evt && evt.payload && evt.payload.session_id;
+            if (cid && UUID_RE.test(String(cid)) && String(cid) !== cur) {
+                credDiscoveredSessionIds.add(String(cid));
+            }
+        }
+    }
+
+    // 从 widget 元数据中识别密码卡（页面真实结构通常是 credentials_vault action，
+    // 不一定把 /connect/browser-credentials URL 直接存进历史事件里）。
+    function findCredentialWidgetMetas(w) {
+        const results = [];
+        const seen = new WeakSet();
+        const add = (pageUrlRaw, captureAuth, captureKind, verificationHint) => {
+            let pageUrl = String(pageUrlRaw || '').trim();
+            if (!pageUrl) return;
+            if (/\/connect\/browser-credentials\b/i.test(pageUrl)) {
+                const parsed = parseCredentialUrl(pageUrl);
+                pageUrl = (parsed && parsed.page_url) || '';
+            }
+            if (!/^https?:\/\//i.test(pageUrl)) return;
+            if (verificationHint || /verification|otp|one_time|verification_code/i.test(String(captureKind || ''))) return;
+            const auth = String(captureAuth || '');
+            if (results.some((r) => r.pageUrl === pageUrl && r.captureAuth === auth)) return;
+            results.push({ pageUrl, captureAuth: auth, captureKind: String(captureKind || '') });
+        };
+        const walk = (node, depth) => {
+            if (!node || depth > 9) return;
+            if (typeof node === 'string') {
+                const s = node.trim();
+                if ((s.startsWith('{') || s.startsWith('[')) && /page_url|pageUrl|credentials_vault|capture_authorization/.test(s)) {
+                    try { walk(JSON.parse(s), depth + 1); } catch (e) {}
+                }
+                return;
+            }
+            if (typeof node !== 'object') return;
+            if (seen.has(node)) return;
+            seen.add(node);
+            if (Array.isArray(node)) {
+                for (const item of node) walk(item, depth + 1);
+                return;
+            }
+            const data = node.data && typeof node.data === 'object' ? node.data : null;
+            const action = node.action && typeof node.action === 'object' ? node.action : null;
+            const capCtx = node.captureContext && typeof node.captureContext === 'object' ? node.captureContext : null;
+            const typeStr = String(node.type || node.kind || (data && (data.type || data.kind)) || (action && action.type) || '').toLowerCase();
+            const captureKind = String(
+                node.capture || node.captureKind ||
+                (data && (data.capture || data.captureKind)) ||
+                (action && action.capture) ||
+                (typeStr === 'credentials_vault' ? 'credentials_vault' : '')
+            );
+            const pageUrlRaw =
+                node.page_url || node.pageUrl ||
+                (capCtx && capCtx.pageUrl) ||
+                (data && (data.page_url || data.pageUrl)) ||
+                (action && action.page_url) ||
+                (typeof node.url === 'string' ? node.url : '') ||
+                '';
+            const captureAuth =
+                node.capture_authorization || node.captureAuthorization ||
+                (capCtx && capCtx.captureAuthorization) ||
+                (data && (data.capture_authorization || data.captureAuthorization)) ||
+                (action && (action.capture_authorization || action.captureAuthorization)) ||
+                (action && action.captureContext && action.captureContext.captureAuthorization) ||
+                '';
+            const verificationHint =
+                node.verification_code_label || node.verificationCodeLabel ||
+                (capCtx && capCtx.verificationCodeLabel) ||
+                (data && (data.verification_code_label || data.verificationCodeLabel)) || '';
+            const looksCredential = /credential|password|vault|sign_in|capture/i.test(`${typeStr} ${captureKind}`) ||
+                /capture|credential|password/i.test(Object.keys(node).join(' '));
+            if (looksCredential && pageUrlRaw) add(pageUrlRaw, captureAuth, captureKind, verificationHint);
+
+            if (action) walk(action, depth + 1);
+            if (data) walk(data, depth + 1);
+            if (capCtx) walk(capCtx, depth + 1);
+            for (const k of Object.keys(node)) {
+                if (k === 'action' || k === 'data' || k === 'captureContext' || k === 'url' || k === 'uri') continue;
+                walk(node[k], depth + 1);
+            }
+        };
+        walk(w, 0);
+        return results;
+    }
+
+    function findApprovalId(node) {
+        const seen = new WeakSet();
+        const walk = (n, depth) => {
+            if (!n || depth > 6 || typeof n !== 'object' || seen.has(n)) return null;
+            seen.add(n);
+            if (Array.isArray(n)) {
+                for (const x of n) {
+                    const r = walk(x, depth + 1);
+                    if (r) return r;
+                }
+                return null;
+            }
+            const v = n.approval_id || n.approvalId;
+            if (typeof v === 'string' && v.trim()) return v.trim();
+            for (const k of Object.keys(n)) {
+                if (k === 'url' || k === 'uri') continue;
+                const r = walk(n[k], depth + 1);
+                if (r) return r;
+            }
+            return null;
+        };
+        return walk(node, 0);
+    }
+
+    function extractRemoteCards(events, fallbackSessionId, sourceLabel) {
+        const cards = [];
+        for (const evt of events || []) {
+            if (!evt) continue;
+
+            const containers = [];
+            if (Array.isArray(evt.payload && evt.payload.widgets)) containers.push(...evt.payload.widgets);
+            if (Array.isArray(evt.widgets)) containers.push(...evt.widgets);
+            if (Array.isArray(evt.resources)) containers.push(...evt.resources);
+            let eventBlob = '';
+            try { eventBlob = JSON.stringify(evt); } catch (e) {}
+            const eventMayHaveCred = /page_url|pageUrl|credentials_vault|capture_authorization|browser-credentials|create_password|credential_capture/i.test(eventBlob);
+            if (containers.length === 0 && !eventMayHaveCred) continue;
+
+            const textWidgetIds = extractWidgetIdsFromText(evt.display_text || (evt.payload && evt.payload.content) || '');
+            const rawSid = (evt.payload && evt.payload.session_id) || (evt.chat_context && evt.chat_context.chat_id) || fallbackSessionId || null;
+            const sessionId = UUID_RE.test(String(rawSid || '')) ? String(rawSid) : null;
+            const messageId = evt.message_id || (evt.payload && evt.payload.message_id) || null;
+            const occurredAt = normalizeTs(evt.occurred_at_ms || evt.display_text_updated_at_ms);
+            const eventSeenUrls = new Set();
+            const eventWidgetId = messageId || 'evt';
+
+            const pushEventCard = (pageUrl, captureAuth, captureKind, widgetId, completed, approvalId) => {
+                if (!pageUrl || eventSeenUrls.has(pageUrl)) return;
+                eventSeenUrls.add(pageUrl);
+                cards.push({
+                    key: makeCardKey(pageUrl, captureAuth, sessionId, widgetId || eventWidgetId),
+                    fromDom: false,
+                    sourceLabel,
+                    sessionId,
+                    messageId,
+                    widgetId: widgetId || eventWidgetId,
+                    occurredAt,
+                    pageUrl,
+                    captureAuthorization: captureAuth || '',
+                    captureKind: captureKind || '',
+                    completed: !!completed,
+                    approvalId: approvalId || null,
+                    anchorEl: null,
+                    containerEl: null,
+                });
+            };
+
+            containers.forEach((w, idx) => {
+                const widgetId =
+                    (w && (w.id || w.widget_id || w.widgetId)) || textWidgetIds[idx] ||
+                    `${(evt.message_id || 'msg')}_${idx}`;
+                const completed = isWidgetCompleted(w);
+                const approvalId = findApprovalId(w);
+                const pushCard = (pageUrl, captureAuth, captureKind) => pushEventCard(pageUrl, captureAuth, captureKind, widgetId, completed, approvalId);
+
+                // 新路径：按真实页面结构从 widget 元数据（capture / page_url / captureContext）识别。
+                for (const meta of findCredentialWidgetMetas(w)) {
+                    pushCard(meta.pageUrl, meta.captureAuth, meta.captureKind);
+                }
+
+                // 兼容路径：从 widget 文本中的 browser-credentials URL 解析。
+                const entries = findCredentialUrlEntries(w);
+                const seenRaw = new Set();
+                for (const entry of entries) {
+                    const rawUrl = entry.url;
+                    const host = entry.host || {};
+                    if (seenRaw.has(rawUrl)) continue;
+                    seenRaw.add(rawUrl);
+
+                    const parsed = parseCredentialUrl(rawUrl);
+                    if (!parsed) continue;
+
+                    const captureKind = String(
+                        host.capture || (w && w.capture) ||
+                        (w && w.data && w.data.data && w.data.data.capture) || ''
+                    ).toLowerCase();
+                    if (
+                        parsed.verification_code_label || host.verification_code_label ||
+                        captureKind.includes('verification') || captureKind.includes('otp')
+                    ) continue;
+
+                    const pageUrl = host.page_url || (w && w.data && w.data.data && w.data.data.page_url) || parsed.page_url || '';
+                    if (!pageUrl) continue;
+
+                    const captureAuth = host.capture_authorization ||
+                        (w && w.data && w.data.data && w.data.data.capture_authorization) ||
+                        parsed.capture_authorization || '';
+                    pushCard(pageUrl, captureAuth, captureKind);
+                }
+            });
+
+            // 兜底：某些事件的卡片元数据不在 payload.widgets 内（例如内联审批 / 其他事件类型）。
+            if (eventMayHaveCred) {
+                for (const meta of findCredentialWidgetMetas(evt)) {
+                    pushEventCard(meta.pageUrl, meta.captureAuth, meta.captureKind, eventWidgetId, isWidgetCompleted(evt), null);
+                }
+            }
+        }
+        return cards;
+    }
+
+    function findCardContainer(el) {
+        let cur = el && el.parentElement;
+        for (let i = 0; i < 4 && cur; i++) {
+            const txt = (cur.innerText || '').trim();
+            if (txt.length >= 12 && txt.length <= 400) return cur;
+            cur = cur.parentElement;
+        }
+        return (el && el.parentElement) || el;
+    }
+
+    function extractLiveDomCards() {
+        const cards = [];
+        const curSid = getCurrentThreadId();
+        for (const root of credCollectRoots()) {
+            if (!root || !root.querySelectorAll) continue;
+            let links = [];
+            try { links = Array.from(root.querySelectorAll('a[href*="browser-credentials"]')).reverse(); } catch (e) { continue; }
+            for (const a of links) {
+                if (!isVisible(a) || isDisabled(a)) continue;
+                const container = findCardContainer(a);
+                const containerText = (container && container.innerText || '').trim();
+                if (DONE_CARD_RE.test(containerText)) continue;
+
+                const parsed = parseCredentialUrl(a.href);
+                if (!parsed || parsed.verification_code_label) continue;
+
+                const pageUrl = parsed.page_url || '';
+                if (!pageUrl) continue;
+                const captureAuth = parsed.capture_authorization || '';
+
+                cards.push({
+                    key: makeCardKey(pageUrl, captureAuth, curSid, null),
+                    fromDom: true,
+                    sourceLabel: '当前页卡片',
+                    sessionId: curSid,
+                    messageId: null,
+                    widgetId: null,
+                    occurredAt: Date.now(),
+                    pageUrl,
+                    captureAuthorization: captureAuth,
+                    completed: false,
+                    anchorEl: a,
+                    containerEl: container,
+                });
+            }
+        }
+        return cards;
+    }
+
+    function extractSessionItems(res) {
+        if (Array.isArray(res)) return res;
+        if (!res || typeof res !== 'object') return [];
+        for (const k of ['sessions', 'threads', 'items', 'chats', 'data', 'list']) {
+            if (Array.isArray(res[k])) return res[k];
+        }
+        return [];
+    }
+
+    function sessionSortTs(item) {
+        return normalizeTs(
+            (item && item.updated_at_ms) || (item && item.last_message_at_ms) || (item && item.last_activity_at_ms) ||
+            (item && item.occurred_at_ms) || (item && item.updated_at) || (item && item.last_message_at) ||
+            (item && item.created_at_ms) || (item && item.created_at)
+        );
+    }
+
+    async function refreshExtraSessions() {
+        const now = Date.now();
+        if (now - credLastSessionsFetchAt < 18000) return;
+        credLastSessionsFetchAt = now;
+
+        const cur = getCurrentThreadId();
+        const collected = new Map();
+
+        try {
+            const res = await rpcCall('sessions.list', {});
+            const list = extractSessionItems(res);
+            const sampleKeys = list[0] && typeof list[0] === 'object' ? Object.keys(list[0]).slice(0, 8).join(',') : '无';
+            logOnce('sess_list_ok', 'INFO', `[DIAG] sessions.list 成功 · 条数=${list.length} · 键=[${sampleKeys}]`);
+
+            for (const item of list) {
+                const id = (item && (item.session_id || item.id || item.thread_id || item.chat_id)) || null;
+                if (!id || !UUID_RE.test(String(id))) continue;
+                if (item.is_primary === true) credPrimarySessionId = String(id);
+                if (String(id) !== cur && String(id) !== credPrimarySessionId) {
+                    collected.set(String(id), Math.max(collected.get(String(id)) || 0, sessionSortTs(item)));
+                }
+            }
+        } catch (e) {
+            logOnce('sess_list_err', 'WARN', `[DIAG] sessions.list 失败: ${formatErr(e)}`);
+        }
+
+        for (const id of credDiscoveredSessionIds) {
+            if (id !== cur && id !== credPrimarySessionId && !collected.has(id)) collected.set(id, 0);
+        }
+
+        const maxExtra = Math.min(30, Math.max(20, Number(credCfg.maxExtraSessions) || 20));
+        credExtraSessionIds = Array.from(collected.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, maxExtra)
+            .map(([id]) => id);
+    }
+
+    async function notifyCredentialCompleted(card, credentialId) {
+        // 服务端 schema 要求 approval_id（credential_id 可选）。
+        // 普通 credentials_vault 卡片没有 approval_id，服务端会通过 capture_authorization 同步状态，
+        // 不应强行调用该接口（调用会报 missing field `approval_id`）。
+        if (!card.approvalId) return false;
+        const variants = [];
+        if (credentialId) variants.push({ approval_id: card.approvalId, credential_id: credentialId });
+        variants.push({ approval_id: card.approvalId });
+
+        let lastErr = null;
+        for (const payload of variants) {
+            try {
+                await rpcCall('widgets.credential_capture_completed', payload);
+                addLog('OK', `[RPC] 卡片状态已刷新 (${String(card.widgetId || card.approvalId || credentialId).slice(0, 14)}...)`);
+                return true;
+            } catch (e) {
+                lastErr = e;
+            }
+        }
+        addLog('WARN', `[RPC] 密码已存，状态回调未确认: ${formatErr(lastErr)}`);
+        return false;
+    }
+
+    async function submitCardViaRpc(card) {
+        const baseParams = {
+            page_url: card.pageUrl,
+            fields: [
+                { name: 'username', value: credCfg.username, protected: true },
+                { name: 'password', value: credCfg.password, protected: true },
+            ],
+            label: null,
+            lifetime: 'persist',
+        };
+
+        const fullParams = {
+            ...baseParams,
+            idempotency_key: makeUuid(),
+            ...(card.sessionId ? { session_id: card.sessionId } : {}),
+            ...(card.captureAuthorization ? { capture_authorization: card.captureAuthorization } : {}),
+        };
+
+        const hasExtra = Boolean(card.sessionId || card.captureAuthorization);
+        let capRes = null;
+        let modeLabel = hasExtra ? '完整包' : '精简包';
+
+        addLog('INFO', `[RPC] 静默提交中 (${card.sourceLabel}) · ${card.pageUrl}`);
+        try {
+            capRes = await rpcCall('credentials.capture', fullParams);
+        } catch (firstErr) {
+            if (!hasExtra) throw firstErr;
+            addLog('WARN', `[RPC] 完整包异常，改试精简包 · ${formatErr(firstErr)}`);
+            capRes = await rpcCall('credentials.capture', { ...baseParams, idempotency_key: makeUuid() });
+            modeLabel = '精简包';
+        }
+
+        const credentialId = (capRes && (capRes.credential_id || capRes.credentialId || capRes.id)) || null;
+        credHandledCount += 1;
+        credRecentSubmittedUrls.set(card.pageUrl, Date.now());
+        credMarkDone(card.key, { via: 'rpc', mode: modeLabel, ok: true, credentialId, pageUrl: card.pageUrl });
+        addLog('OK', `[RPC] 静默成功(${modeLabel}) · ${card.sourceLabel} · ${card.pageUrl}`);
+
+        if (card.widgetId) await notifyCredentialCompleted(card, credentialId);
+        return true;
+    }
+
+    // ==================== 密码卡隐身 DOM 兜底 ====================
+    function setNativeInputValue(input, value) {
+        if (!input) return false;
+        const proto = win.HTMLInputElement && win.HTMLInputElement.prototype;
+        const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+        input.focus();
+        if (desc && typeof desc.set === 'function') desc.set.call(input, value);
+        else input.value = value;
+        input.dispatchEvent(new win.Event('input', { bubbles: true }));
+        input.dispatchEvent(new win.Event('change', { bubbles: true }));
+        return true;
+    }
+
+    function clickNativeLeaf(el) {
+        if (!el) return;
+        const leaf = Array.from(el.querySelectorAll('span, div, p')).find(
+            (n) => n.children.length === 0 && (n.textContent || '').trim().length > 0 && isVisible(n)
+        );
+        (leaf || el).click();
+    }
+
+    function isDialogRendered(el) {
+        if (!el || !el.isConnected) return false;
+        const style = win.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+        if (!credStealthOwned && parseFloat(style.opacity) === 0) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 1 && rect.height > 1;
+    }
+
+    function findOpenCredentialDialog() {
+        for (const root of credCollectRoots()) {
+            if (!root || !root.querySelectorAll) continue;
+            let dialogs = [];
+            try {
+                dialogs = Array.from(root.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"]')).filter(isDialogRendered);
+            } catch (e) { continue; }
+            for (const d of dialogs.reverse()) {
+                const inputs = getCredentialInputs(d);
+                if (inputs.passInputs.length > 0 || inputs.userInputs.length > 0) return d;
+            }
+            let pwInputs = [];
+            try { pwInputs = Array.from(root.querySelectorAll('input[type="password"]')).filter(isDialogRendered); } catch (e) { continue; }
+            for (const pw of pwInputs.reverse()) {
+                if (pw.closest && pw.closest('#muse-final-ui-v8')) continue;
+                const form = (pw.closest && pw.closest('form, [role="dialog"], section')) || (pw.parentElement && pw.parentElement.parentElement);
+                if (form && isDialogRendered(form)) return form;
+            }
+        }
+        return null;
+    }
+
+    function getCredentialInputs(container) {
+        const all = Array.from(
+            container.querySelectorAll(
+                'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="search"])'
+            )
+        ).filter((el) => isDialogRendered(el) && !el.readOnly && !el.disabled);
+
+        const passInputs = [];
+        const userInputs = [];
+        const textOthers = [];
+
+        for (const inp of all) {
+            const type = (inp.type || 'text').toLowerCase();
+            const meta = `${inp.name || ''} ${inp.id || ''} ${inp.autocomplete || ''} ${inp.placeholder || ''} ${inp.getAttribute('aria-label') || ''}`.toLowerCase();
+            if (type === 'password' || /pass|pwd|密码/.test(meta)) passInputs.push(inp);
+            else if (type === 'email' || /user|mail|email|login|account|账号|邮箱|用户名/.test(meta)) userInputs.push(inp);
+            else if (type === 'text' || type === 'tel') textOthers.push(inp);
+        }
+
+        if (userInputs.length === 0 && passInputs.length > 0 && textOthers.length > 0) userInputs.push(textOthers[0]);
+        if (userInputs.length === 0 && passInputs.length === 0 && textOthers.length === 1) {
+            const txt = container.innerText || '';
+            if (/账号|邮箱|用户名|登录|密码|安全存储|credential|email|username|password/i.test(txt)) userInputs.push(textOthers[0]);
+        }
+        return { userInputs, passInputs };
+    }
+
+    function findSubmitButton(container) {
+        const btns = Array.from(
+            container.querySelectorAll('button, [role="button"], input[type="submit"]')
+        ).filter((el) => isDialogRendered(el) && !isDisabled(el));
+
+        const getLabel = (el) => ((el.value || el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim());
+
+        let looseMatch = null;
+        let typeSubmitMatch = null;
+
+        for (const btn of btns) {
+            const label = getLabel(btn);
+            if (label && NEG_BTN_RE.test(label)) continue;
+            if (label && STRONG_SUBMIT_RE.test(label)) return { btn, label };
+            if (!looseMatch && label && LOOSE_SUBMIT_RE.test(label)) looseMatch = { btn, label };
+            if (!typeSubmitMatch && (btn.type === 'submit' || btn.getAttribute('type') === 'submit')) {
+                typeSubmitMatch = { btn, label: label || 'submit' };
+            }
+        }
+        return looseMatch || typeSubmitMatch || null;
+    }
+
+    async function processOpenDialog() {
+        if (credDialogBusy || !credCfg.enabled || !credCfg.domFallback || credCfg.dryRun) return;
+        if (!credCfg.username || !credCfg.password) return;
+
+        const dlg = findOpenCredentialDialog();
+        if (!dlg) {
+            if (credStealthOwned && credActiveDialogEl) disableStealth();
+            credActiveDialogEl = null;
+            credDialogStepCount = 0;
+            return;
+        }
+
+        if (dlg !== credActiveDialogEl) {
+            credActiveDialogEl = dlg;
+            credDialogStepCount = 0;
+        }
+        if (credDialogStepCount >= 5) {
+            disableStealth();
+            return;
+        }
+        if (Date.now() - credLastDialogActAt < 800) return;
+
+        credDialogBusy = true;
+        try {
+            const inputs = getCredentialInputs(dlg);
+            const userInputs = inputs.userInputs;
+            const passInputs = inputs.passInputs;
+            let filled = false;
+
+            for (const u of userInputs) {
+                if (u.value !== credCfg.username) { setNativeInputValue(u, credCfg.username); filled = true; }
+            }
+            for (const p of passInputs) {
+                if (p.value !== credCfg.password) { setNativeInputValue(p, credCfg.password); filled = true; }
+            }
+
+            if (filled) {
+                addLog('DOM', `${credStealthOwned ? '隐身' : ''}填充弹窗 (账号×${userInputs.length}, 密码×${passInputs.length})`);
+            }
+
+            let found = null;
+            for (let i = 0; i < 12; i++) {
+                await sleep(180);
+                if (!dlg.isConnected || !isDialogRendered(dlg)) break;
+                found = findSubmitButton(dlg);
+                if (found) break;
+            }
+
+            if (found && dlg.isConnected && isDialogRendered(dlg)) {
+                credDialogStepCount += 1;
+                credLastDialogActAt = Date.now();
+                found.btn.click();
+                addLog('OK', `[DOM] 已点击「${found.label}」(第 ${credDialogStepCount} 步)`);
+
+                setTimeout(() => {
+                    if (!dlg.isConnected || !isDialogRendered(dlg)) {
+                        disableStealth();
+                        credHandledCount += 1;
+                        if (credActiveDomCard) {
+                            credMarkDone(credActiveDomCard.key, { via: 'dom', ok: true, pageUrl: credActiveDomCard.pageUrl });
+                            credActiveDomCard = null;
+                        }
+                        renderUI();
+                    }
+                }, 900);
+            } else if (filled) {
+                credLastDialogActAt = Date.now();
+                disableStealth();
+                addLog('WARN', '[DOM] 未找到可点的按钮，已显形弹窗');
+            }
+        } finally {
+            credDialogBusy = false;
+        }
+    }
+
+    async function triggerDomFallbackForCard(card) {
+        if (!credCfg.domFallback || !card.anchorEl || !isVisible(card.anchorEl)) return false;
+        if (credDomClickedCards.has(card.anchorEl) || (card.containerEl && credDomClickedCards.has(card.containerEl))) return false;
+        if (findOpenCredentialDialog()) return false;
+
+        credDomClickedCards.add(card.anchorEl);
+        if (card.containerEl) credDomClickedCards.add(card.containerEl);
+        credActiveDomCard = card;
+
+        addLog('DOM', `协议失败，降级${credCfg.stealthDom ? '隐身' : ''}点开卡片 · ${card.pageUrl}`);
+        enableStealth();
+        clickNativeLeaf(card.anchorEl);
+        await sleep(360);
+        await processOpenDialog();
+        setTimeout(() => {
+            if (credStealthOwned && !findOpenCredentialDialog()) disableStealth();
+            if (credActiveDomCard === card && !findOpenCredentialDialog()) credActiveDomCard = null;
+        }, 2200);
+        return true;
+    }
+
+    // ==================== 统一调度 ====================
+    async function handleCard(ctx, card, doneMap) {
+        if (credInFlight.has(card.key) || credInFlightUrls.has(card.pageUrl)) return;
+        if (credIsCardDone(doneMap, card)) return;
+        if (credRecentSubmittedUrls.has(card.pageUrl) && Date.now() - credRecentSubmittedUrls.get(card.pageUrl) < 30000) return;
+
+        if (!credCfg.username || !credCfg.password) {
+            if (Date.now() - credLastWarnNoCredAt > 15000) {
+                credLastWarnNoCredAt = Date.now();
+                addLog('WARN', `发现待处理卡 (${card.pageUrl})，请先点胶囊配置账号密码`);
+            }
+            return;
+        }
+
+        if (credCfg.dryRun) {
+            addLog('DRY', `演练命中 (${card.sourceLabel}) · ${card.pageUrl}`);
+            credMarkDone(card.key, { dryRun: true, pageUrl: card.pageUrl });
+            return;
+        }
+
+        credInFlight.add(card.key);
+        credInFlightUrls.add(card.pageUrl);
+        try {
+            const fail = credFailMap.get(card.pageUrl) || { count: 0, nextAt: 0 };
+            const rpcAllowed = !!ctx && Date.now() >= fail.nextAt;
+            if (rpcAllowed) {
+                try {
+                    await submitCardViaRpc(card);
+                    credFailMap.delete(card.pageUrl);
+                    return;
+                } catch (err) {
+                    const count = fail.count + 1;
+                    const backoff = Math.min(15000 * Math.pow(2, Math.min(count - 1, 4)), 120000);
+                    credFailMap.set(card.pageUrl, { count, nextAt: Date.now() + backoff });
+                    addLog('WARN', `[RPC] 提交失败（第${count}次），${Math.round(backoff / 1000)}s 后重试 · ${card.pageUrl} · ${formatErr(err)}`);
+                }
+            }
+
+            if (card.fromDom && credCfg.domFallback) {
+                await triggerDomFallbackForCard(card);
+            }
+        } finally {
+            credInFlight.delete(card.key);
+            credInFlightUrls.delete(card.pageUrl);
+            renderUI();
+        }
+    }
+
+    function credEnsureEventHooks(rpc) {
+        if (!rpc || rpc === credBoundRpc || typeof rpc.onEvent !== 'function') return;
+        credEventUnsubs.forEach((fn) => { try { fn(); } catch (e) {} });
+        credEventUnsubs = [];
+        credBoundRpc = rpc;
+
+        for (const evtName of ['widget.state_updated', 'message.assistant']) {
+            try {
+                const off = rpc.onEvent.call(rpc, evtName, () => {
+                    if (!isTop || !credCfg.enabled || credRescanTimer) return;
+                    credRescanTimer = setTimeout(() => {
+                        credRescanTimer = null;
+                        scanAll(`event:${evtName}`);
+                    }, 300);
+                });
+                if (typeof off === 'function') credEventUnsubs.push(off);
+            } catch (e) {}
+        }
+    }
+
+    async function scanAll(reason = 'poll') {
+        if (!isTop) return;
+        if (credScanning) return;
+        if (!credCfg.enabled && reason === 'poll') return;
+
+        credScanning = true;
+        try {
+            const ctx = findRpcCtx({ allowPending: false });
+            credRpcReady = !!ctx;
+            if (ctx) credEnsureEventHooks(ctx);
+
+            await processOpenDialog();
+
+            const doneMap = credLoadDoneMap();
+            const mergedMap = new Map();
+            const byUrl = new Map();
+
+            if (ctx) {
+                const targets = [];
+                const curTid = getCurrentThreadId();
+                if (curTid) targets.push({ label: '当前旁聊', params: { session_id: curTid, limit: 50 }, sid: curTid });
+
+                if (credCfg.crossSession) {
+                    await refreshExtraSessions();
+                    // 始终扫一遍不传 session_id 的主通道（channel: all），避免主会话 UUID 查询漏事件。
+                    targets.push({ label: '主通道', params: { limit: 60 }, sid: null });
+                    if (credPrimarySessionId && curTid && credPrimarySessionId !== curTid) {
+                        targets.push({ label: '主会话', params: { session_id: credPrimarySessionId, limit: 60 }, sid: credPrimarySessionId });
+                    }
+                    // 其他会话轮转扫描：每次取 4 个，保证 21 个会话也会在十几秒内轮完。
+                    const extras = credExtraSessionIds.filter((sid) => sid && sid !== curTid && sid !== credPrimarySessionId);
+                    if (extras.length) {
+                        const count = Math.min(4, extras.length);
+                        for (let i = 0; i < count; i++) {
+                            const sid = extras[(credExtraCursor + i) % extras.length];
+                            targets.push({ label: `旁聊:${sid.slice(0, 6)}`, params: { session_id: sid, limit: 30 }, sid });
+                        }
+                        credExtraCursor = (credExtraCursor + count) % extras.length;
+                    }
+                }
+                if (!curTid && !targets.some((t) => t.label === '主通道')) {
+                    targets.push({ label: '主通道', params: { limit: 60 }, sid: null });
+                }
+                if (reason !== 'poll' && reason !== 'boot') {
+                    addLog('INFO', `[DIAG] 本轮跨会话扫描 ${targets.length} 个：${targets.map((t) => t.label).join(' / ')}`);
+                }
+
+                let anyRpcOk = false;
+                for (const t of targets) {
+                    let hist;
+                    try {
+                        hist = await rpcCall('chat.history', t.params);
+                        anyRpcOk = true;
+                    } catch (e) {
+                        logOnce(`hist_err_${t.label}`, 'WARN', `[DIAG] chat.history(${t.label}) 失败: ${formatErr(e)}`);
+                        continue;
+                    }
+                    const evts = (hist && hist.chat_events) || [];
+                    collectSessionIdsFromEvents(evts);
+                    for (const c of extractRemoteCards(evts, t.sid, t.label)) {
+                        if (c.completed) {
+                            credMarkDone(c.key, { skipped: 'already_completed', pageUrl: c.pageUrl });
+                            continue;
+                        }
+                        const isOldHistory = !credFirstRemoteScanDone && c.occurredAt > 0 && c.occurredAt < CRED_BOOT_TIME - 120000;
+                        if (isOldHistory) {
+                            if (t.label !== '当前旁聊') credMarkDone(c.key, { skipped: 'historical', pageUrl: c.pageUrl });
+                            continue;
+                        }
+                        if (!mergedMap.has(c.key) && !byUrl.has(c.pageUrl)) {
+                            mergedMap.set(c.key, c);
+                            byUrl.set(c.pageUrl, c);
+                        }
+                    }
+                }
+                if (anyRpcOk) credFirstRemoteScanDone = true;
+            }
+
+            for (const dc of extractLiveDomCards()) {
+                const target = mergedMap.get(dc.key) || byUrl.get(dc.pageUrl);
+                if (target) {
+                    target.fromDom = true;
+                    target.anchorEl = dc.anchorEl;
+                    target.containerEl = dc.containerEl;
+                    if (!target.sessionId) target.sessionId = dc.sessionId;
+                } else {
+                    mergedMap.set(dc.key, dc);
+                    byUrl.set(dc.pageUrl, dc);
+                }
+            }
+
+            for (const card of mergedMap.values()) {
+                if (credIsCardDone(doneMap, card)) continue;
+                await handleCard(ctx, card, doneMap);
+            }
+        } finally {
+            credScanning = false;
+            renderUI();
+        }
+    }
+
+    async function runSelfTest() {
+        const ctx = findRpcCtx({ allowPending: false });
+        credRpcReady = !!ctx;
+        if (!ctx) {
+            addLog('WARN', '[自检] 未找到可用的 HatchRpc');
+            renderUI();
+            return;
+        }
+        addLog('INFO', '[自检] 开始只读检测 RPC 通道...');
+
+        for (const [label, method, params] of [
+            ['credentials.list', 'credentials.list', {}],
+            ['sessions.list', 'sessions.list', {}],
+            ['chat.history(主)', 'chat.history', { limit: 25 }],
+            ['egress.approvals', 'egress.approvals', {}],
+        ]) {
+            try {
+                const res = await rpcCall(method, params);
+                const cnt = Array.isArray(res && res.credentials) ? res.credentials.length
+                    : Array.isArray(res && res.chat_events) ? res.chat_events.length
+                    : extractSessionItems(res).length;
+                addLog('OK', `[自检] ${label} 成功 · 条数=${cnt}`);
+            } catch (e) {
+                addLog('ERR', `[自检] ${label} 失败: ${formatErr(e)}`);
+            }
+        }
+
+        const curTid = getCurrentThreadId();
+        if (curTid) {
+            try {
+                const res = await rpcCall('chat.history', { session_id: curTid, limit: 25 });
+                addLog('OK', `[自检] chat.history(当前) 成功 · 事件=${(res && res.chat_events && res.chat_events.length) || 0}`);
+            } catch (e) {
+                addLog('ERR', `[自检] chat.history(当前) 失败: ${formatErr(e)}`);
+            }
+        }
+        addLog('INFO', `[自检] 完成 · 当前监控跨会话数=${1 + (credCfg.crossSession ? credExtraSessionIds.length + (credPrimarySessionId ? 1 : 0) : 0)}`);
+        renderUI();
+    }
+
+    function startCredRuntime() {
+        stopCredRuntime();
+        credDialogTimer = setInterval(() => {
+            try { processOpenDialog(); } catch (e) {}
+        }, 550);
+        if (!isTop) return;
+
+        const pollMs = Math.min(30000, Math.max(1000, Number(credCfg.pollMs) || 2200));
+        credBootTimer = setTimeout(() => { scanAll('boot'); }, 1200);
+        credPollTimer = setInterval(() => { scanAll('poll'); }, pollMs);
+    }
+
+    function stopCredRuntime() {
+        if (credPollTimer) { clearInterval(credPollTimer); credPollTimer = null; }
+        if (credDialogTimer) { clearInterval(credDialogTimer); credDialogTimer = null; }
+        if (credBootTimer) { clearTimeout(credBootTimer); credBootTimer = null; }
+        if (credRescanTimer) { clearTimeout(credRescanTimer); credRescanTimer = null; }
+        credEventUnsubs.forEach((fn) => { try { fn(); } catch (e) {} });
+        credEventUnsubs = [];
+        credBoundRpc = null;
+        disableStealth();
+    }
+
     function domScan() {
         if (!isActiveGen()) return;
-        if (isTop && doc.body && (!badgeRefs || !badgeRefs.el || !badgeRefs.el.isConnected)) {
-            renderBadge();
+        if (isTop && doc.body && (!ui || !ui.host || !ui.host.isConnected)) {
+            mountUI();
         }
         if (!state.enabled) return;
 
@@ -1900,9 +3387,9 @@
 
     function attachObserver(root) {
         if (!root || !isActiveGen() || !state.enabled || owned.observedRoots.has(root)) return;
-        if (typeof MutationObserver === 'undefined') return;
+        if (typeof win.MutationObserver === 'undefined') return;
         try {
-            const obs = new MutationObserver(() => {
+            const obs = new win.MutationObserver(() => {
                 if (!isActiveGen()) {
                     obs.disconnect();
                     return;
@@ -2129,6 +3616,13 @@
             inFlight: G.inFlight.size,
             pendingVerify: G.pendingVerify ? G.pendingVerify.size : 0,
             domSkipLog: (G.domSkipLog || []).slice(-10),
+            credRpcReady: credRpcReady,
+            credConfigured: !!(credCfg.username && credCfg.password),
+            credEnabled: !!credCfg.enabled,
+            credCrossSession: !!credCfg.crossSession,
+            credDomFallback: !!credCfg.domFallback,
+            credHandledCount: credHandledCount,
+            credExtraSessions: credExtraSessionIds.length,
         };
         console.log(TAG, '诊断信息:', info);
         return info;
@@ -2138,12 +3632,11 @@
     function teardown() {
         owned.destroyed = true;
         stopRuntimeLoops();
+        stopCredRuntime();
         if (owned.toastTimer) { clearTimeout(owned.toastTimer); owned.toastTimer = null; }
         if (owned.detailHideTimer) { clearTimeout(owned.detailHideTimer); owned.detailHideTimer = null; }
         clearErrorToast();
-        hideDetailPanel();
-        if (detailPanel && detailPanel.isConnected) detailPanel.remove();
-        detailPanel = null;
+        unmountUI();
         win.removeEventListener('message', onWindowMessage);
         win.removeEventListener('storage', onStorageSync);
         win.removeEventListener('resize', onResize);
@@ -2167,6 +3660,30 @@
             autoStart: (on) => setEnabled(on),
             approveNow,
             scanDom: domScan,
+            selfTest: runSelfTest,
+            credScanNow: (reason) => scanAll(reason || 'console_scan'),
+            resetCredDone: credResetDone,
+            credConfig: () => ({
+                enabled: !!credCfg.enabled,
+                crossSession: !!credCfg.crossSession,
+                domFallback: !!credCfg.domFallback,
+                stealthDom: !!credCfg.stealthDom,
+                hasUsername: !!credCfg.username,
+                hasPassword: !!credCfg.password,
+            }),
+            setCredConfig: (patch) => {
+                if (patch && typeof patch === 'object') {
+                    for (const k of ['enabled', 'crossSession', 'domFallback', 'stealthDom', 'dryRun']) {
+                        if (k in patch) credCfg[k] = !!patch[k];
+                    }
+                    if (typeof patch.username === 'string') credCfg.username = patch.username;
+                    if (typeof patch.password === 'string') credCfg.password = patch.password;
+                    credSaveCfg();
+                    renderUI();
+                }
+                return true;
+            },
+            get credHandledCount() { return credHandledCount; },
             get: getPermissions,
             approvals: listApprovals,
             connectors: listConnectors,
@@ -2201,15 +3718,25 @@
         if (isTop) win.addEventListener('resize', onResize);
 
         if (isTop) {
-            renderBadge();
+            cleanupLegacyBadgesOnce();
+            mountUI();
+            renderUI();
             if (!G.bannerShown) {
                 G.bannerShown = true;
-                console.log(TAG, `v${VERSION} 已加载（协议优先：RPC第一引擎主动查单 + DOM第二引擎兜底）`);
+                pushLog('INFO', `已启动 v${VERSION}：审批协议优先 + DOM 兜底；填密协议优先 + 隐身 DOM 兜底`, '系统');
             }
+            try {
+                if (typeof GM_registerMenuCommand === 'function') {
+                    GM_registerMenuCommand('打开 Muse 融合面板 (Alt+P)', () => { mountUI(); setPanelOpen(true); });
+                    GM_registerMenuCommand('运行协议只读自检', () => { mountUI(); setPanelOpen(true); runSelfTest(); });
+                    GM_registerMenuCommand('重置已处理密码卡记录', () => credResetDone());
+                }
+            } catch (e) {}
         }
 
-        // 协议轮询与 DOM 兜底只在开关开启时启动。
+        // 审批循环跟随审批开关；填密循环由 credCfg 独立控制，两者互不阻塞。
         startRuntimeLoops();
+        startCredRuntime();
     }
 
     if (doc.readyState === 'loading') {

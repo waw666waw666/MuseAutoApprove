@@ -1,15 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "Muse 自动审批助手",
-  "version": "7.4.2",
-  "description": "协议优先双引擎（RPC主动查单为主 + Closed Shadow DOM/iframe穿透兜底），全自动审批 Muse.ai 助手权限，防误点与真实计数",
+  "name": "Muse 自动审批 + 协议填密助手",
+  "version": "8.0.4",
+  "description": "协议优先自动审批 + 浏览器凭据静默入库（跨会话）；RPC 优先 + DOM 穿透兜底，统一单胶囊面板",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "Muse 自动审批助手",
+    "default_title": "Muse 自动审批 + 协议填密助手",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
@@ -27,7 +27,9 @@
         "http://muse.ai/*",
         "http://*.muse.ai/*"
       ],
-      "js": ["content.js"],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN",
       "all_frames": true,
