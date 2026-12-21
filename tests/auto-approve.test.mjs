@@ -11,9 +11,9 @@ const MANIFEST = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.m
     const strippedUser = USER_JS.replace(/^\/\/ ==UserScript==[\s\S]*?\/\/ ==\/UserScript==\s*/, '')
         .replace('免责声明：本脚本', '免责声明：本扩展');
     assert.equal(strippedUser.trim(), CONTENT_JS.trim(), 'muse-auto-approve.user.js 与 content.js 主体必须一致');
-    assert.equal(MANIFEST.version, '7.3.0');
+    assert.equal(MANIFEST.version, '7.4.0');
     assert.equal(MANIFEST.content_scripts[0].world, 'MAIN');
-    assert.match(USER_JS, /@version\s+7\.3\.0/);
+    assert.match(USER_JS, /@version\s+7\.4\.0/);
     assert.match(USER_JS, /@grant\s+none/);
     assert.match(USER_JS, /@run-at\s+document-start/);
     console.log('[PASS] 0. 元数据、双模同步与 manifest.json 校验通过');
@@ -1063,4 +1063,44 @@ function createEnv({ hostname = 'muse.ai', isTop = true, initialStorage = {} } =
     console.log('[PASS] 11. v7.3.0 共享页面卡 + 密码卡自动填写/截尾/防误填通过');
 }
 
-console.log('\nALL 11 TEST SUITES PASSED!');
+// 12. v7.4.0：设置界面保存账号密码 + 账号同填 + 只填不提交 + 关只填保险库
+{
+    const env = createEnv();
+    env.runScript();
+    await env.advance(6000);
+    // 打开设置界面，填账号密码，关自动提交，保存
+    env.win.__musePerm.openPwSettings();
+    const acc = env.document.getElementById('muse-aa-acc-input');
+    const pw = env.document.getElementById('muse-aa-pw-input');
+    assert.ok(acc && pw, '设置界面必须有账号框和密码框');
+    acc.value = 'listed_check_5e@icloud.com';
+    pw.value = 'Test-Pass-123456';
+    const autoSubmit = env.document.getElementById('muse-aa-pw-autosubmit');
+    autoSubmit.checked = false;
+    const panel = env.document.getElementById('muse-aa-pw-settings');
+    const saveBtn = panel.querySelectorAll('button').find((b) => b.textContent === '保存');
+    saveBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(env.win.__musePerm.autoFillConfigured, true, '保存后自动填应已配置');
+    assert.equal(env.win.__musePerm.diag().pwAutoSubmit, false);
+
+    // 密码卡带邮箱框：账号密码同填，只填不提交
+    const card = env.document.createElement('div');
+    card.setAttribute('role', 'dialog');
+    const title = env.document.createElement('div');
+    title.textContent = 'Secure Vault：为 example.com 保存登录';
+    const email = env.document.createElement('input');
+    email.setAttribute('type', 'email'); email.type = 'email';
+    const pass = env.document.createElement('input');
+    pass.setAttribute('type', 'password'); pass.type = 'password';
+    const submit = env.document.createElement('button');
+    submit.textContent = '保存登录';
+    card.appendChild(title); card.appendChild(email); card.appendChild(pass); card.appendChild(submit);
+    env.body.appendChild(card);
+    await env.advance(2600);
+    assert.equal(email.value, 'listed_check_5e@icloud.com', '账号框必须同填');
+    assert.equal(pass.value, 'Test-Pass-123456', '密码框必须填');
+    assert.equal(submit.clickCount, 0, '关自动提交时只填不点');
+    console.log('[PASS] 12. v7.4.0 设置界面/账号同填/只填不提交通过');
+}
+
+console.log('\nALL 12 TEST SUITES PASSED!');

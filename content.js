@@ -2,7 +2,7 @@
     'use strict';
 
     // 免责声明：本扩展仅用于个人工作流自动化提效研究，因自动化操作引发的账号封禁、限制或数据变动等风险均由使用者自行承担。
-    const VERSION = '7.3.0';
+    const VERSION = '7.4.0';
     const TAG = '[Muse自动审批]';
     const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     const doc = win.document || document;
@@ -107,6 +107,9 @@
             rpcIntervalMs: 1200,
             domIntervalMs: 1200,
             autoFillPassword: '',
+            autoFillAccount: '',
+            pwAutoSubmit: true,
+            pwVaultOnly: true,
             pwFillCount: 0,
         };
         try {
@@ -1871,7 +1874,7 @@
         return setAutoFillPassword('');
     }
 
-    // 详情面板里的设置行：输一次统一密码存本机，之后密码卡自动填。
+    // 详情面板里的设置行：点开截图式设置界面，账号+密码输一次存本机。
     function appendAutoFillSettingRow() {
         if (!detailPanel || !isTop) return;
         const row = doc.createElement('div');
@@ -1881,46 +1884,143 @@
         const label = doc.createElement('div');
         label.textContent = state.autoFillPassword
             ? `自动填密码：已设置（已自动填 ${state.pwFillCount || 0} 次）`
-            : '自动填密码：未设置，输一次统一密码，之后密码卡自动填';
-        label.style.cssText = 'color:rgba(243,244,246,0.92);margin-bottom:4px;';
+            : '自动填密码：未设置';
+        label.style.cssText = 'color:rgba(243,244,246,0.92);margin-bottom:5px;';
         row.appendChild(label);
-        const input = doc.createElement('input');
-        input.id = 'muse-aa-pw-input';
-        input.type = 'password';
-        input.placeholder = state.autoFillPassword ? '输入新密码可覆盖' : '统一密码';
-        input.autocomplete = 'new-password';
-        input.style.cssText = 'width:100%;box-sizing:border-box;padding:5px 7px;border-radius:7px;border:1px solid rgba(255,255,255,0.25);background:rgba(255,255,255,0.08);color:#fff;font-size:12px;outline:none;';
-        row.appendChild(input);
-        const btnRow = doc.createElement('div');
-        btnRow.style.cssText = 'display:flex;gap:6px;margin-top:5px;';
-        const mkPwBtn = (text, bg) => {
-            const b = doc.createElement('button');
-            b.type = 'button';
-            b.textContent = text;
-            b.style.cssText = 'flex:1;padding:5px 4px;border-radius:7px;border:1px solid rgba(255,255,255,0.2);font-size:12px;font-weight:600;color:#fff;background:' + bg + ';cursor:pointer;';
-            return b;
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.id = 'muse-aa-pw-open-settings';
+        btn.textContent = state.autoFillPassword ? '改账号密码设置' : '设置账号密码自动填';
+        btn.style.cssText = 'width:100%;padding:6px 4px;border-radius:7px;border:1px solid rgba(255,255,255,0.2);font-size:12px;font-weight:600;color:#fff;background:rgba(37,99,235,0.9);cursor:pointer;';
+        btn.addEventListener('click', (ev) => { ev.stopPropagation(); openPwSettings(); });
+        row.appendChild(btn);
+        detailPanel.appendChild(row);
+    }
+
+
+    // v7.4.0 设置界面（照通用自动填的样子）：账号+密码输一次，之后自动填
+    let pwSettingsPanel = null;
+    function closePwSettings() {
+        if (pwSettingsPanel && pwSettingsPanel.isConnected) pwSettingsPanel.remove();
+        pwSettingsPanel = null;
+    }
+    function openPwSettings() {
+        if (!isTop || !doc.body) return;
+        closePwSettings();
+        hideDetailPanel();
+        const panel = doc.createElement('div');
+        panel.id = 'muse-aa-pw-settings';
+        panel.setAttribute('data-muse-aa-ui', '1');
+        panel.style.cssText = [
+            'position:fixed', 'z-index:2147483647', 'left:50%', 'top:50%',
+            'transform:translate(-50%,-50%)', 'width:min(520px,92vw)', 'max-height:92vh',
+            'overflow:auto', 'padding:26px 28px', 'border-radius:14px',
+            'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',
+            'color:#f3f4f6', 'background:#111318', 'border:1px solid rgba(255,255,255,0.14)',
+            'box-shadow:0 18px 50px rgba(0,0,0,0.55)',
+        ].join(';');
+        const mk = (tag, text, css) => {
+            const el = doc.createElement(tag);
+            if (text) el.textContent = text;
+            if (css) el.style.cssText = css;
+            panel.appendChild(el);
+            return el;
         };
-        const saveBtn = mkPwBtn('保存到本机', 'rgba(16,185,129,0.9)');
-        saveBtn.addEventListener('click', (ev) => {
-            ev.stopPropagation();
-            if (!input.value) return;
-            setAutoFillPassword(input.value);
-            input.value = '';
-            updateDetailPanelContent();
+        mk('div', '通用账号密码自动填', 'font-size:20px;font-weight:700;margin-bottom:6px;');
+        mk('div', 'Muse 弹出保险库密码卡时，自动填入下面这一套', 'font-size:13px;color:#9ca3af;margin-bottom:20px;');
+        mk('div', '通用账号 / 邮箱 / 用户名', 'font-size:13px;font-weight:600;margin-bottom:7px;');
+        const accInput = mk('input', '', 'width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.22);background:rgba(255,255,255,0.05);color:#fff;font-size:14px;outline:none;margin-bottom:16px;');
+        accInput.id = 'muse-aa-acc-input';
+        accInput.type = 'text';
+        accInput.value = state.autoFillAccount || '';
+        accInput.placeholder = 'listed_check_5e@icloud.com';
+        mk('div', '通用密码', 'font-size:13px;font-weight:600;margin-bottom:7px;');
+        const pwWrap = mk('div', '', 'display:flex;gap:8px;margin-bottom:16px;');
+        const pwInput = doc.createElement('input');
+        pwInput.id = 'muse-aa-pw-input';
+        pwInput.type = 'password';
+        pwInput.value = state.autoFillPassword || '';
+        pwInput.autocomplete = 'new-password';
+        pwInput.style.cssText = 'flex:1;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.22);background:rgba(255,255,255,0.05);color:#fff;font-size:14px;outline:none;';
+        pwWrap.appendChild(pwInput);
+        const showBtn = doc.createElement('button');
+        showBtn.type = 'button';
+        showBtn.textContent = '显示';
+        showBtn.style.cssText = 'padding:8px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.25);background:transparent;color:#f3f4f6;font-size:13px;cursor:pointer;';
+        showBtn.addEventListener('click', () => {
+            const show = pwInput.type === 'password';
+            pwInput.type = show ? 'text' : 'password';
+            showBtn.textContent = show ? '隐藏' : '显示';
+        });
+        pwWrap.appendChild(showBtn);
+
+        const mkCheck = (label, hint, checked) => {
+            const wrap = mk('label', '', 'display:flex;gap:9px;align-items:flex-start;margin-bottom:14px;cursor:pointer;');
+            const box = doc.createElement('input');
+            box.type = 'checkbox';
+            box.checked = !!checked;
+            box.style.cssText = 'margin-top:2px;width:16px;height:16px;accent-color:#2563eb;';
+            wrap.appendChild(box);
+            const texts = doc.createElement('span');
+            const main = doc.createElement('div');
+            main.textContent = label;
+            main.style.cssText = 'font-size:14px;';
+            texts.appendChild(main);
+            if (hint) {
+                const sub = doc.createElement('div');
+                sub.textContent = hint;
+                sub.style.cssText = 'font-size:12px;color:#9ca3af;margin-top:2px;';
+                texts.appendChild(sub);
+            }
+            wrap.appendChild(texts);
+            return box;
+        };
+        const autoSubmitBox = mkCheck('填完后自动点「保存 / 确认」按钮', '关掉则只填不提交，你自己点保存', state.pwAutoSubmit !== false);
+        autoSubmitBox.id = 'muse-aa-pw-autosubmit';
+        const vaultOnlyBox = mkCheck('只填保险库密码卡', '开着不填普通登录框；关掉则 muse.ai 上任何密码框都填', state.pwVaultOnly !== false);
+        vaultOnlyBox.id = 'muse-aa-pw-vaultonly';
+
+        const btnRow = mk('div', '', 'display:flex;gap:10px;margin:18px 0;');
+        const saveBtn = doc.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.textContent = '保存';
+        saveBtn.style.cssText = 'padding:9px 22px;border-radius:8px;border:none;background:#2563eb;color:#fff;font-size:14px;font-weight:600;cursor:pointer;';
+        saveBtn.addEventListener('click', () => {
+            state.autoFillAccount = accInput.value.trim();
+            state.autoFillPassword = pwInput.value;
+            state.pwAutoSubmit = !!autoSubmitBox.checked;
+            state.pwVaultOnly = !!vaultOnlyBox.checked;
+            saveState();
+            renderBadge();
+            closePwSettings();
             scheduleDomScanSoon(80);
         });
         btnRow.appendChild(saveBtn);
-        if (state.autoFillPassword) {
-            const clearBtn = mkPwBtn('清除', 'rgba(75,85,99,0.9)');
-            clearBtn.addEventListener('click', (ev) => {
-                ev.stopPropagation();
-                clearAutoFillPassword();
-                updateDetailPanelContent();
-            });
-            btnRow.appendChild(clearBtn);
-        }
-        row.appendChild(btnRow);
-        detailPanel.appendChild(row);
+        const clearBtn = doc.createElement('button');
+        clearBtn.type = 'button';
+        clearBtn.textContent = '清除';
+        clearBtn.style.cssText = 'padding:9px 22px;border-radius:8px;border:1px solid rgba(255,255,255,0.25);background:transparent;color:#f3f4f6;font-size:14px;cursor:pointer;';
+        clearBtn.addEventListener('click', () => {
+            state.autoFillAccount = '';
+            state.autoFillPassword = '';
+            saveState();
+            renderBadge();
+            closePwSettings();
+        });
+        btnRow.appendChild(clearBtn);
+        const closeBtn = doc.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.textContent = '关闭';
+        closeBtn.style.cssText = clearBtn.style.cssText;
+        closeBtn.addEventListener('click', closePwSettings);
+        btnRow.appendChild(closeBtn);
+
+        mk('div', '生效范围：只在 muse.ai（含 iframe 内表单、Shadow DOM 弹窗）。看到保险库密码卡就会尝试填入，每张卡最多试 3 次，你自己改过的不覆盖。',
+            'font-size:12.5px;line-height:1.55;color:#bfdbfe;background:rgba(37,99,235,0.14);border:1px solid rgba(96,165,250,0.35);border-radius:10px;padding:12px 14px;margin-bottom:10px;');
+        mk('div', '安全说明：账号密码保存在本机浏览器 localStorage，不上传、不同步、不进代码和 GitHub。风险面仅「能操作这台电脑的人」。',
+            'font-size:12.5px;line-height:1.55;color:#fde68a;background:rgba(217,119,6,0.13);border:1px solid rgba(251,191,36,0.35);border-radius:10px;padding:12px 14px;');
+        doc.body.appendChild(panel);
+        pwSettingsPanel = panel;
     }
 
     function findPasswordCard(input) {
@@ -1935,7 +2035,7 @@
                 const clue = PW_VAULT_CLUES.find((c) => lower.includes(c));
                 const role = ((cur.getAttribute && cur.getAttribute('role')) || '').toLowerCase();
                 const isDialog = role === 'dialog' || role === 'alertdialog';
-                if (clue || (isDialog && (lower.includes('密码') || lower.includes('password')))) {
+                if (clue || (isDialog && (lower.includes('密码') || lower.includes('password'))) || state.pwVaultOnly === false) {
                     const btns = cur.querySelectorAll(INTERACTIVE_SELECTOR);
                     for (let i = 0; i < btns.length && i < 16; i++) {
                         const b = btns[i];
@@ -2003,6 +2103,20 @@
                         filled = fillPasswordInput(sib, state.autoFillPassword) && filled;
                     }
                 }
+                // 同卡账号/邮箱框一起填（只填空的，不覆盖已填的）
+                if (state.autoFillAccount) {
+                    const accInputs = card.container.querySelectorAll('input');
+                    for (let a = 0; a < accInputs.length; a++) {
+                        const ai = accInputs[a];
+                        const aType = ((ai.getAttribute && ai.getAttribute('type')) || ai.type || 'text').toLowerCase();
+                        if (!['text', 'email', ''].includes(aType)) continue;
+                        if (ai.value || ai.disabled || hasForbiddenAncestor(ai)) continue;
+                        const hint = ((ai.getAttribute && (ai.getAttribute('autocomplete') || ai.getAttribute('placeholder') || ai.getAttribute('aria-label') || ai.getAttribute('name'))) || '').toLowerCase();
+                        if (hint.includes('user') || hint.includes('email') || hint.includes('邮箱') || hint.includes('账号') || hint.includes('用户名') || aType === 'email') {
+                            fillPasswordInput(ai, state.autoFillAccount);
+                        }
+                    }
+                }
                 if (!filled) {
                     notePwLog('填入未生效', card.clue);
                     continue;
@@ -2010,7 +2124,7 @@
                 notePwLog('已填入', card.clue);
                 console.log(TAG, `✓ [自动填密码] 已填入密码卡（${card.clue}）`);
 
-                if (card.submit) {
+                if (card.submit && state.pwAutoSubmit !== false) {
                     const submit = card.submit;
                     const timer = setTimeout(() => {
                         owned.domVerifyTimers.delete(timer);
@@ -2031,7 +2145,7 @@
                     owned.domVerifyTimers.add(timer);
                 } else {
                     state.pwFillCount = (state.pwFillCount || 0) + 1;
-                    lastActionSummary = '自动填密码卡（无提交按钮）';
+                    lastActionSummary = state.pwAutoSubmit === false ? '自动填密码卡（只填不提交）' : '自动填密码卡（无提交按钮）';
                     saveState();
                     renderBadge();
                 }
@@ -2346,6 +2460,9 @@
             pendingVerify: G.pendingVerify ? G.pendingVerify.size : 0,
             domSkipLog: (G.domSkipLog || []).slice(-10),
             autoFillConfigured: !!state.autoFillPassword,
+            autoFillAccountConfigured: !!state.autoFillAccount,
+            pwAutoSubmit: state.pwAutoSubmit !== false,
+            pwVaultOnly: state.pwVaultOnly !== false,
             pwFillCount: state.pwFillCount || 0,
             pwLog: (G.pwLog || []).slice(-10),
         };
@@ -2361,6 +2478,7 @@
         if (owned.detailHideTimer) { clearTimeout(owned.detailHideTimer); owned.detailHideTimer = null; }
         clearErrorToast();
         hideDetailPanel();
+        closePwSettings();
         if (detailPanel && detailPanel.isConnected) detailPanel.remove();
         detailPanel = null;
         win.removeEventListener('message', onWindowMessage);
@@ -2387,6 +2505,8 @@
             approveNow,
             scanDom: domScan,
             setAutoFillPassword,
+            openPwSettings,
+            setAutoFillAccount: (acc) => { state.autoFillAccount = String(acc || ''); saveState(); return !!state.autoFillAccount; },
             clearAutoFillPassword,
             get autoFillConfigured() { return !!state.autoFillPassword; },
             get: getPermissions,

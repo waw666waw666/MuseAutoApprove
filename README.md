@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-7.3.0-emerald?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/Version-7.4.0-emerald?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/Manifest-V3-blue?style=flat-square" alt="Manifest V3" />
   <img src="https://img.shields.io/badge/Tampermonkey-Supported-green?style=flat-square" alt="Tampermonkey" />
   <img src="https://img.shields.io/badge/License-MIT-purple?style=flat-square" alt="License" />
@@ -51,8 +51,8 @@
 - **多实例互斥与严格域名隔离**  
   跨实例共享状态与代际号防止重复注入重批；主机名严格限定为 `muse.ai` 及 `*.muse.ai`，绝不干扰第三方站点；自动迁移旧版 v6.3/v6.4 的开关状态、计数与悬浮胶囊位置。
 
-- **Secure Vault 密码卡自动填写（v7.3.0 新增）**
-  在悬浮胶囊详情面板里输一次统一密码（只存本机浏览器 localStorage，代码不带任何密码值），之后 Muse 弹出保险库设密码卡时自动填入并点保存/确认，新站第一次设密码也不用手填；同卡的确认密码框一起填，密码长度上限自动截尾。另补「共享页面 / 不分享」卡支持。
+- **Secure Vault 密码卡自动填写（v7.4.0 设置界面）**
+  点悬浮胶囊详情面板的「设置账号密码自动填」，在设置界面输一次通用账号+统一密码（只存本机浏览器 localStorage，代码不带任何密码值），之后 Muse 弹出保险库设密码卡时自动填账号密码并点保存/确认；可关自动提交、可关「只填保险库密码卡」。同卡确认密码框一起填，长度上限自动截尾。另补「共享页面 / 不分享」卡支持。
 
 - **极简可拖拽悬浮胶囊**  
   - **按住拖动**：自由放置在屏幕任意位置，自动持久化记忆坐标，页面刷新不丢失。
@@ -103,7 +103,7 @@
 
 ### 方式二：Chrome 扩展安装（开发者模式）
 
-1. 前往 [Releases 发布页](https://github.com/waw666waw666/MuseAutoApprove/releases) 直接下载打包好的 `MuseAutoApprove-v7.3.0.zip` 并解压（或直接下载/克隆本仓库）。
+1. 前往 [Releases 发布页](https://github.com/waw666waw666/MuseAutoApprove/releases) 直接下载打包好的 `MuseAutoApprove-v7.4.0.zip` 并解压（或直接下载/克隆本仓库）。
 2. 在 Chromium 浏览器（Chrome、Edge、Brave、Arc 等）地址栏输入：
    ```text
    chrome://extensions/
