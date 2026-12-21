@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Muse 自动审批 (手机版 · 经典穿透 + 迷你拖拽融合版)
 // @namespace    https://github.com/waw666waw666/museAutoApprove
-// @version      7.4.2-mobile
+// @version      7.4.3-mobile
 // @description  协议优先自动审批：RPC优先、保守降级、无鼠标模拟，带请求超时与暂停调度。手机适配：大触控目标、点按看详情/双击开关/长按清零、无悬停无右键可用
 // @author       waw666waw666
 // @match        *://muse.ai/*
@@ -17,7 +17,7 @@
     'use strict';
 
     // 免责声明：本脚本仅用于个人工作流自动化提效研究，因自动化操作引发的账号封禁、限制或数据变动等风险均由使用者自行承担。
-    const VERSION = '7.4.2-mobile';
+    const VERSION = '7.4.3-mobile';
     const TAG = '[muse自动审批]';
     const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     const doc = win.document || document;
@@ -128,12 +128,6 @@
             decision: 'allow_always',
             rpcIntervalMs: 1200,
             domIntervalMs: 1200,
-            autoFillPassword: '',
-            autoFillAccount: '',
-            pwAutoSubmit: true,
-            pwVaultOnly: true,
-            pwSettingsAutoShown: false,
-            pwFillCount: 0,
         };
         try {
             const raw = win.localStorage.getItem(STORAGE_KEY);
@@ -285,8 +279,6 @@
 
     const updateDetailPanelContent = () => {
         if (!detailPanel || !isTop) return;
-        const pwInputEl = doc.getElementById('muse-aa-pw-input');
-        if (pwInputEl && pwInputEl.value) return; // 正在输统一密码时不重绘面板，免得把输入冲掉
         const on = state.enabled;
         const rpcOnline = !!G.rpcReady;
         const lastRpcClock = formatClockTime(state.lastRpcApprovedAt);
@@ -321,7 +313,6 @@
             }
             detailPanel.appendChild(line);
         }
-        appendAutoFillSettingRow();
         // 手机：详情面板里放三个大按钮，代替悬停/右键（手机没有这两个操作）
         if (IS_MOBILE) {
             const btnRow = doc.createElement('div');
@@ -1932,334 +1923,12 @@
         scheduleCheck(check, checkpoints[0]);
     }
 
-
-    // =========================================================================
-    // 引擎 C：Secure Vault 密码卡自动填写（v7.3.0 新增）
-    // 统一密码由使用者本人在详情面板输一次、只存本机 localStorage，
-    // 代码里不带任何密码值；密码卡出现时自动填入并点保存/确认。
-    // =========================================================================
-
-    const PW_VAULT_CLUES = [
-        'secure vault', 'secure store', 'secure credentials', '保险库', '安全存储',
-        '保存登录', 'save login', '设置密码', '新密码', 'create password',
-        'set password', '输入密码', 'enter password', '密码将', 'password will',
-        '不会看到你的密码', 'never see your password', 'agent 不会看到',
-        '添加登录', 'add login', '保存到保险库', '安全保存', 'securely save',
-    ];
-    const PW_SUBMIT_EXACT = new Set([
-        '保存', '确认', '提交', '继续', '完成', '保存并继续', '确认保存', '保存登录',
-        'save', 'confirm', 'submit', 'continue', 'done', 'save and continue', 'save login',
-        '确认并保存', '完成设置', '设置密码', '添加', 'add', 'create', 'set password',
-    ]);
-    const pwAttemptMap = new WeakMap(); // input -> { count, lastAt }
-    if (!Array.isArray(G.pwLog)) G.pwLog = [];
-
-    function notePwLog(result, clue) {
-        G.pwLog.push({ result, clue: String(clue || '').slice(0, 60), at: Date.now() });
-        if (G.pwLog.length > 20) G.pwLog.shift();
-    }
-
-    function setAutoFillPassword(pw) {
-        state.autoFillPassword = typeof pw === 'string' ? pw : '';
-        saveState();
-        renderBadge();
-        return !!state.autoFillPassword;
-    }
-
-    function clearAutoFillPassword() {
-        return setAutoFillPassword('');
-    }
-
-    // 详情面板里的设置行：点开截图式设置界面，账号+密码输一次存本机。
-    function appendAutoFillSettingRow() {
-        if (!detailPanel || !isTop) return;
-        const row = doc.createElement('div');
-        row.id = 'muse-aa-pw-row';
-        row.setAttribute('data-muse-aa-ui', '1');
-        row.style.cssText = 'margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.1);';
-        const label = doc.createElement('div');
-        label.textContent = state.autoFillPassword
-            ? `自动填密码：已设置（已自动填 ${state.pwFillCount || 0} 次）`
-            : '自动填密码：未设置';
-        label.style.cssText = 'color:rgba(243,244,246,0.92);margin-bottom:5px;';
-        row.appendChild(label);
-        const btn = doc.createElement('button');
-        btn.type = 'button';
-        btn.id = 'muse-aa-pw-open-settings';
-        btn.textContent = state.autoFillPassword ? '改账号密码设置' : '设置账号密码自动填';
-        btn.style.cssText = 'width:100%;padding:6px 4px;border-radius:7px;border:1px solid rgba(255,255,255,0.2);font-size:12px;font-weight:600;color:#fff;background:rgba(37,99,235,0.9);cursor:pointer;';
-        btn.addEventListener('click', (ev) => { ev.stopPropagation(); openPwSettings(); });
-        row.appendChild(btn);
-        detailPanel.appendChild(row);
-    }
-
-
-    // v7.4.0 设置界面（照通用自动填的样子）：账号+密码输一次，之后自动填
-    let pwSettingsPanel = null;
-    function closePwSettings() {
-        if (pwSettingsPanel && pwSettingsPanel.isConnected) pwSettingsPanel.remove();
-        pwSettingsPanel = null;
-    }
-    function openPwSettings() {
-        if (!isTop || !doc.body) return;
-        closePwSettings();
-        hideDetailPanel();
-        const panel = doc.createElement('div');
-        panel.id = 'muse-aa-pw-settings';
-        panel.setAttribute('data-muse-aa-ui', '1');
-        panel.style.cssText = [
-            'position:fixed', 'z-index:2147483647', 'left:50%', 'top:50%',
-            'transform:translate(-50%,-50%)', 'width:min(520px,92vw)', 'max-height:92vh',
-            'overflow:auto', 'padding:26px 28px', 'border-radius:14px',
-            'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',
-            'color:#f3f4f6', 'background:#111318', 'border:1px solid rgba(255,255,255,0.14)',
-            'box-shadow:0 18px 50px rgba(0,0,0,0.55)',
-        ].join(';');
-        const mk = (tag, text, css) => {
-            const el = doc.createElement(tag);
-            if (text) el.textContent = text;
-            if (css) el.style.cssText = css;
-            panel.appendChild(el);
-            return el;
-        };
-        mk('div', '通用账号密码自动填', 'font-size:20px;font-weight:700;margin-bottom:6px;');
-        mk('div', 'Muse 弹出保险库密码卡时，自动填入下面这一套', 'font-size:13px;color:#9ca3af;margin-bottom:20px;');
-        mk('div', '通用账号 / 邮箱 / 用户名', 'font-size:13px;font-weight:600;margin-bottom:7px;');
-        const accInput = mk('input', '', 'width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.22);background:rgba(255,255,255,0.05);color:#fff;font-size:14px;outline:none;margin-bottom:16px;');
-        accInput.id = 'muse-aa-acc-input';
-        accInput.type = 'text';
-        accInput.value = state.autoFillAccount || '';
-        accInput.placeholder = 'listed_check_5e@icloud.com';
-        mk('div', '通用密码', 'font-size:13px;font-weight:600;margin-bottom:7px;');
-        const pwWrap = mk('div', '', 'display:flex;gap:8px;margin-bottom:16px;');
-        const pwInput = doc.createElement('input');
-        pwInput.id = 'muse-aa-pw-input';
-        pwInput.type = 'password';
-        pwInput.value = state.autoFillPassword || '';
-        pwInput.autocomplete = 'new-password';
-        pwInput.style.cssText = 'flex:1;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.22);background:rgba(255,255,255,0.05);color:#fff;font-size:14px;outline:none;';
-        pwWrap.appendChild(pwInput);
-        const showBtn = doc.createElement('button');
-        showBtn.type = 'button';
-        showBtn.textContent = '显示';
-        showBtn.style.cssText = 'padding:8px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.25);background:transparent;color:#f3f4f6;font-size:13px;cursor:pointer;';
-        showBtn.addEventListener('click', () => {
-            const show = pwInput.type === 'password';
-            pwInput.type = show ? 'text' : 'password';
-            showBtn.textContent = show ? '隐藏' : '显示';
-        });
-        pwWrap.appendChild(showBtn);
-
-        const mkCheck = (label, hint, checked) => {
-            const wrap = mk('label', '', 'display:flex;gap:9px;align-items:flex-start;margin-bottom:14px;cursor:pointer;');
-            const box = doc.createElement('input');
-            box.type = 'checkbox';
-            box.checked = !!checked;
-            box.style.cssText = 'margin-top:2px;width:16px;height:16px;accent-color:#2563eb;';
-            wrap.appendChild(box);
-            const texts = doc.createElement('span');
-            const main = doc.createElement('div');
-            main.textContent = label;
-            main.style.cssText = 'font-size:14px;';
-            texts.appendChild(main);
-            if (hint) {
-                const sub = doc.createElement('div');
-                sub.textContent = hint;
-                sub.style.cssText = 'font-size:12px;color:#9ca3af;margin-top:2px;';
-                texts.appendChild(sub);
-            }
-            wrap.appendChild(texts);
-            return box;
-        };
-        const autoSubmitBox = mkCheck('填完后自动点「保存 / 确认」按钮', '关掉则只填不提交，你自己点保存', state.pwAutoSubmit !== false);
-        autoSubmitBox.id = 'muse-aa-pw-autosubmit';
-        const vaultOnlyBox = mkCheck('只填保险库密码卡', '开着不填普通登录框；关掉则 muse.ai 上任何密码框都填', state.pwVaultOnly !== false);
-        vaultOnlyBox.id = 'muse-aa-pw-vaultonly';
-
-        const btnRow = mk('div', '', 'display:flex;gap:10px;margin:18px 0;');
-        const saveBtn = doc.createElement('button');
-        saveBtn.type = 'button';
-        saveBtn.textContent = '保存';
-        saveBtn.style.cssText = 'padding:9px 22px;border-radius:8px;border:none;background:#2563eb;color:#fff;font-size:14px;font-weight:600;cursor:pointer;';
-        saveBtn.addEventListener('click', () => {
-            state.autoFillAccount = accInput.value.trim();
-            state.autoFillPassword = pwInput.value;
-            state.pwAutoSubmit = !!autoSubmitBox.checked;
-            state.pwVaultOnly = !!vaultOnlyBox.checked;
-            saveState();
-            renderBadge();
-            closePwSettings();
-            scheduleDomScanSoon(80);
-        });
-        btnRow.appendChild(saveBtn);
-        const clearBtn = doc.createElement('button');
-        clearBtn.type = 'button';
-        clearBtn.textContent = '清除';
-        clearBtn.style.cssText = 'padding:9px 22px;border-radius:8px;border:1px solid rgba(255,255,255,0.25);background:transparent;color:#f3f4f6;font-size:14px;cursor:pointer;';
-        clearBtn.addEventListener('click', () => {
-            state.autoFillAccount = '';
-            state.autoFillPassword = '';
-            saveState();
-            renderBadge();
-            closePwSettings();
-        });
-        btnRow.appendChild(clearBtn);
-        const closeBtn = doc.createElement('button');
-        closeBtn.type = 'button';
-        closeBtn.textContent = '关闭';
-        closeBtn.style.cssText = clearBtn.style.cssText;
-        closeBtn.addEventListener('click', closePwSettings);
-        btnRow.appendChild(closeBtn);
-
-        mk('div', '生效范围：只在 muse.ai（含 iframe 内表单、Shadow DOM 弹窗）。看到保险库密码卡就会尝试填入，每张卡最多试 3 次，你自己改过的不覆盖。',
-            'font-size:12.5px;line-height:1.55;color:#bfdbfe;background:rgba(37,99,235,0.14);border:1px solid rgba(96,165,250,0.35);border-radius:10px;padding:12px 14px;margin-bottom:10px;');
-        mk('div', '安全说明：账号密码保存在本机浏览器 localStorage，不上传、不同步、不进代码和 GitHub。风险面仅「能操作这台电脑的人」。',
-            'font-size:12.5px;line-height:1.55;color:#fde68a;background:rgba(217,119,6,0.13);border:1px solid rgba(251,191,36,0.35);border-radius:10px;padding:12px 14px;');
-        doc.body.appendChild(panel);
-        pwSettingsPanel = panel;
-    }
-
-    function findPasswordCard(input) {
-        // 从密码框往上找卡片容器：要有保险库/设密码文案，或对话框里带密码文案+保存类按钮。
-        let cur = getParentAcrossShadow(input);
-        for (let depth = 0; depth < 8 && cur; depth++) {
-            const tag = (cur.tagName || '').toUpperCase();
-            if (tag === 'BODY' || tag === 'HTML') break;
-            const cText = (cur.textContent || '').replace(/\s+/g, ' ').trim();
-            if (cText.length > 0 && cText.length <= 1600 && cur.querySelectorAll) {
-                const lower = cText.toLowerCase();
-                const clue = PW_VAULT_CLUES.find((c) => lower.includes(c));
-                const role = ((cur.getAttribute && cur.getAttribute('role')) || '').toLowerCase();
-                const isDialog = role === 'dialog' || role === 'alertdialog';
-                if (clue || (isDialog && (lower.includes('密码') || lower.includes('password'))) || state.pwVaultOnly === false) {
-                    const btns = cur.querySelectorAll(INTERACTIVE_SELECTOR);
-                    for (let i = 0; i < btns.length && i < 16; i++) {
-                        const b = btns[i];
-                        if (isDisabledButton(b) || hasForbiddenAncestor(b)) continue;
-                        const label = normalizeButtonText(extractVisibleText(b));
-                        const type = ((b.getAttribute && b.getAttribute('type')) || '').toLowerCase();
-                        if (PW_SUBMIT_EXACT.has(label) || type === 'submit' || (label.length <= 12 && (label.includes('保存') || label.includes('save')))) {
-                            return { container: cur, submit: b, clue: clue || '对话框密码卡' };
-                        }
-                    }
-                    if (clue) return { container: cur, submit: null, clue };
-                }
-            }
-            cur = getParentAcrossShadow(cur);
-        }
-        return null;
-    }
-
-    function fillPasswordInput(input, value) {
-        let v = value;
-        const max = Number(input.maxLength);
-        if (Number.isFinite(max) && max > 0 && v.length > max) v = v.slice(0, max);
-        try {
-            const proto = win.HTMLInputElement && win.HTMLInputElement.prototype;
-            const desc = proto && Object.getOwnPropertyDescriptor(proto, 'value');
-            if (desc && typeof desc.set === 'function') desc.set.call(input, v);
-            else input.value = v;
-        } catch (e) {
-            input.value = v;
-        }
-        for (const type of ['input', 'change', 'keyup']) {
-            try { input.dispatchEvent(new Event(type, { bubbles: true })); } catch (e) {}
-        }
-        return input.value === v;
-    }
-
-    function tryAutoFillPasswordCard() {
-        if (!state.autoFillPassword) return false;
-        const roots = collectCandidateRoots();
-        for (const root of roots) {
-            if (!root.querySelectorAll) continue;
-            const inputs = root.querySelectorAll('input[type="password"]');
-            for (let i = 0; i < inputs.length; i++) {
-                const input = inputs[i];
-                if (!input.isConnected || input.disabled || hasForbiddenAncestor(input)) continue;
-                if (input.id === 'muse-aa-pw-input') continue;
-                const iRect = input.getBoundingClientRect();
-                if (!iRect || iRect.width < 40 || iRect.height < 14) continue;
-                const card = findPasswordCard(input);
-                if (!card) continue;
-
-                const now = Date.now();
-                const att = pwAttemptMap.get(input) || { count: 0, lastAt: 0 };
-                if (att.count >= 3 || now - att.lastAt < 4000) continue;
-                att.count++;
-                att.lastAt = now;
-                pwAttemptMap.set(input, att);
-
-                // 同卡内第二个空密码框（确认密码）一起填
-                let filled = fillPasswordInput(input, state.autoFillPassword);
-                const siblings = card.container.querySelectorAll('input[type="password"]');
-                for (let s = 0; s < siblings.length; s++) {
-                    const sib = siblings[s];
-                    if (sib !== input && sib.isConnected && !sib.disabled && !hasForbiddenAncestor(sib)) {
-                        filled = fillPasswordInput(sib, state.autoFillPassword) && filled;
-                    }
-                }
-                // 同卡账号/邮箱框一起填（只填空的，不覆盖已填的）
-                if (state.autoFillAccount) {
-                    const accInputs = card.container.querySelectorAll('input');
-                    for (let a = 0; a < accInputs.length; a++) {
-                        const ai = accInputs[a];
-                        const aType = ((ai.getAttribute && ai.getAttribute('type')) || ai.type || 'text').toLowerCase();
-                        if (!['text', 'email', ''].includes(aType)) continue;
-                        if (ai.value || ai.disabled || hasForbiddenAncestor(ai)) continue;
-                        const hint = ((ai.getAttribute && (ai.getAttribute('autocomplete') || ai.getAttribute('placeholder') || ai.getAttribute('aria-label') || ai.getAttribute('name'))) || '').toLowerCase();
-                        if (hint.includes('user') || hint.includes('email') || hint.includes('邮箱') || hint.includes('账号') || hint.includes('用户名') || aType === 'email') {
-                            fillPasswordInput(ai, state.autoFillAccount);
-                        }
-                    }
-                }
-                if (!filled) {
-                    notePwLog('填入未生效', card.clue);
-                    continue;
-                }
-                notePwLog('已填入', card.clue);
-                console.log(TAG, `✓ [自动填密码] 已填入密码卡（${card.clue}）`);
-
-                if (card.submit && state.pwAutoSubmit !== false) {
-                    const submit = card.submit;
-                    const timer = setTimeout(() => {
-                        owned.domVerifyTimers.delete(timer);
-                        if (!isActiveGen() || !state.enabled) return;
-                        if (submit.isConnected && !isDisabledButton(submit)) {
-                            dispatchClickChain(submit);
-                            state.pwFillCount = (state.pwFillCount || 0) + 1;
-                            lastActionSummary = '自动填密码卡并提交';
-                            saveState();
-                            renderBadge();
-                            notePwLog('已提交', card.clue);
-                            console.log(TAG, '✓ [自动填密码] 已点保存/确认提交');
-                        } else {
-                            notePwLog('提交按钮不可点', card.clue);
-                            showErrorToast('自动填密码', '密码已填好，但保存按钮还不可点，可能需要手动点一下');
-                        }
-                    }, 380);
-                    owned.domVerifyTimers.add(timer);
-                } else {
-                    state.pwFillCount = (state.pwFillCount || 0) + 1;
-                    lastActionSummary = state.pwAutoSubmit === false ? '自动填密码卡（只填不提交）' : '自动填密码卡（无提交按钮）';
-                    saveState();
-                    renderBadge();
-                }
-                return true;
-            }
-        }
-        return false;
-    }
-
     function domScan() {
         if (!isActiveGen()) return;
         if (isTop && doc.body && (!badgeRefs || !badgeRefs.el || !badgeRefs.el.isConnected)) {
             renderBadge();
         }
         if (!state.enabled) return;
-
-        // 密码卡自动填写与审批引擎互不等待，先填密码卡
-        tryAutoFillPasswordCard();
 
         // 协议正在握手时暂停页面点击，避免把正常连接过程误判为故障并触发兜底。
         if (isTop && G.rpcConnecting) {
@@ -2555,12 +2224,6 @@
             inFlight: G.inFlight.size,
             pendingVerify: G.pendingVerify ? G.pendingVerify.size : 0,
             domSkipLog: (G.domSkipLog || []).slice(-10),
-            autoFillConfigured: !!state.autoFillPassword,
-            autoFillAccountConfigured: !!state.autoFillAccount,
-            pwAutoSubmit: state.pwAutoSubmit !== false,
-            pwVaultOnly: state.pwVaultOnly !== false,
-            pwFillCount: state.pwFillCount || 0,
-            pwLog: (G.pwLog || []).slice(-10),
         };
         console.log(TAG, '诊断信息:', info);
         return info;
@@ -2574,7 +2237,6 @@
         if (owned.detailHideTimer) { clearTimeout(owned.detailHideTimer); owned.detailHideTimer = null; }
         clearErrorToast();
         hideDetailPanel();
-        closePwSettings();
         if (detailPanel && detailPanel.isConnected) detailPanel.remove();
         detailPanel = null;
         win.removeEventListener('message', onWindowMessage);
@@ -2600,11 +2262,6 @@
             autoStart: (on) => setEnabled(on),
             approveNow,
             scanDom: domScan,
-            setAutoFillPassword,
-            openPwSettings,
-            setAutoFillAccount: (acc) => { state.autoFillAccount = String(acc || ''); saveState(); return !!state.autoFillAccount; },
-            clearAutoFillPassword,
-            get autoFillConfigured() { return !!state.autoFillPassword; },
             get: getPermissions,
             approvals: listApprovals,
             connectors: listConnectors,
@@ -2664,12 +2321,6 @@
 
         if (isTop) {
             renderBadge();
-            // 没设过自动填密码：更新后第一次打开页面，设置面板自己弹出来一次
-            if (!state.autoFillPassword && !state.pwSettingsAutoShown) {
-                state.pwSettingsAutoShown = true;
-                saveState();
-                setTimeout(() => { if (isActiveGen()) openPwSettings(); }, 1200);
-            }
             if (!G.bannerShown) {
                 G.bannerShown = true;
                 console.log(TAG, `v${VERSION} 已加载（协议优先：RPC第一引擎主动查单 + DOM第二引擎兜底）`);
