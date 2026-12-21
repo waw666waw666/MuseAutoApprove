@@ -11,9 +11,9 @@ const MANIFEST = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.m
     const strippedUser = USER_JS.replace(/^\/\/ ==UserScript==[\s\S]*?\/\/ ==\/UserScript==\s*/, '')
         .replace('免责声明：本脚本', '免责声明：本扩展');
     assert.equal(strippedUser.trim(), CONTENT_JS.trim(), 'muse-auto-approve.user.js 与 content.js 主体必须一致');
-    assert.equal(MANIFEST.version, '7.4.0');
+    assert.equal(MANIFEST.version, '7.4.1');
     assert.equal(MANIFEST.content_scripts[0].world, 'MAIN');
-    assert.match(USER_JS, /@version\s+7\.4\.0/);
+    assert.match(USER_JS, /@version\s+7\.4\.1/);
     assert.match(USER_JS, /@grant\s+none/);
     assert.match(USER_JS, /@run-at\s+document-start/);
     console.log('[PASS] 0. 元数据、双模同步与 manifest.json 校验通过');
@@ -1068,6 +1068,7 @@ function createEnv({ hostname = 'muse.ai', isTop = true, initialStorage = {} } =
     const env = createEnv();
     env.runScript();
     await env.advance(6000);
+    assert.ok(env.document.getElementById('muse-aa-pw-settings'), '没设过密码时设置面板应自己弹出来一次');
     // 打开设置界面，填账号密码，关自动提交，保存
     env.win.__musePerm.openPwSettings();
     const acc = env.document.getElementById('muse-aa-acc-input');

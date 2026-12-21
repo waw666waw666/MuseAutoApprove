@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Muse 自动审批 (经典穿透 + 迷你拖拽融合版)
 // @namespace    https://github.com/waw666waw666/MuseAutoApprove
-// @version      7.4.0
+// @version      7.4.1
 // @description  协议优先自动审批：RPC优先、保守降级、无鼠标模拟，带请求超时与暂停调度
 // @author       waw666waw666
 // @match        *://muse.ai/*
@@ -17,7 +17,7 @@
     'use strict';
 
     // 免责声明：本脚本仅用于个人工作流自动化提效研究，因自动化操作引发的账号封禁、限制或数据变动等风险均由使用者自行承担。
-    const VERSION = '7.4.0';
+    const VERSION = '7.4.1';
     const TAG = '[Muse自动审批]';
     const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     const doc = win.document || document;
@@ -125,6 +125,7 @@
             autoFillAccount: '',
             pwAutoSubmit: true,
             pwVaultOnly: true,
+            pwSettingsAutoShown: false,
             pwFillCount: 0,
         };
         try {
@@ -2559,6 +2560,12 @@
 
         if (isTop) {
             renderBadge();
+            // 没设过自动填密码：更新后第一次打开页面，设置面板自己弹出来一次
+            if (!state.autoFillPassword && !state.pwSettingsAutoShown) {
+                state.pwSettingsAutoShown = true;
+                saveState();
+                setTimeout(() => { if (isActiveGen()) openPwSettings(); }, 1200);
+            }
             if (!G.bannerShown) {
                 G.bannerShown = true;
                 console.log(TAG, `v${VERSION} 已加载（协议优先：RPC第一引擎主动查单 + DOM第二引擎兜底）`);
