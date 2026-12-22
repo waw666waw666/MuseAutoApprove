@@ -11,9 +11,11 @@ const MANIFEST = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.m
     const strippedUser = USER_JS.replace(/^\/\/ ==UserScript==[\s\S]*?\/\/ ==\/UserScript==\s*/, '')
         .replace('免责声明：本脚本', '免责声明：本扩展');
     assert.equal(strippedUser.trim(), CONTENT_JS.trim(), 'muse-auto-approve.user.js 与 content.js 主体必须一致');
-    assert.equal(MANIFEST.version, '8.0.6');
+    assert.equal(MANIFEST.version, '8.0.8');
     assert.equal(MANIFEST.content_scripts[0].world, 'MAIN');
-    assert.match(USER_JS, /@version\s+8\.0\.6/);
+    assert.match(USER_JS, /@name\s+Muse 自动审批 \+ 自动填密码/);
+    assert.match(USER_JS, /@version\s+8\.0\.8/);
+    assert.equal(MANIFEST.name, 'Muse 自动审批 + 自动填密码');
     assert.match(USER_JS, /@grant\s+unsafeWindow/);
     assert.match(USER_JS, /@grant\s+GM_getValue/);
     assert.match(USER_JS, /@grant\s+GM_setValue/);
@@ -64,6 +66,8 @@ const MANIFEST = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.m
         'enableStealth',
         'isWidgetCompleted',
         'tryChoosePasswordLogin',
+        'CRED_STATS_KEY',
+        'credSaveStats',
     ]) {
         assert.ok(USER_JS.includes(token), `缺少填密/跨会话关键标记: ${token}`);
     }
@@ -109,3 +113,4 @@ const MANIFEST = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.m
     assert.ok(USER_JS.includes('/\\/connect\\/browser-credentials\\b/i.test(u.pathname)'), '缺少 browser-credentials 链接校验');
     console.log('[PASS] 6. 域名隔离与凭据链接校验通过');
 }
+

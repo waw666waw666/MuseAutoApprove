@@ -2,7 +2,7 @@
     'use strict';
 
     // 免责声明：本扩展仅用于个人工作流自动化提效研究，因自动化操作引发的账号封禁、限制或数据变动等风险均由使用者自行承担。
-    const VERSION = '8.0.6';
+    const VERSION = '8.0.8';
     const TAG = '[Muse自动审批]';
     const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     const doc = win.document || document;
@@ -433,7 +433,7 @@
                         <div class="brand">
                             <span class="dot off" id="headDot"></span>
                             <div>
-                                <div class="title">Muse 自动审批 + 协议填密</div>
+                                <div class="title">Muse 自动审批 + 自动填密码</div>
                                 <div class="version" id="headVersion">v${VERSION}</div>
                             </div>
                         </div>
@@ -441,7 +441,7 @@
                     </div>
                     <div class="tabs">
                         <button class="tab active" data-tab="app">自动审批</button>
-                        <button class="tab" data-tab="cred">协议填密</button>
+                        <button class="tab" data-tab="cred">自动填密码</button>
                         <button class="tab" data-tab="logs">日志 <span class="cnt" id="logCount">0</span></button>
                     </div>
                     <div class="body" id="modalBody">
@@ -766,6 +766,7 @@
         state.lastRpcApprovedLabel = '';
         lastActionSummary = '计数已清零';
         credHandledCount = 0;
+        credSaveStats();
         credRecentSubmittedUrls.clear();
         saveState();
         renderUI();
@@ -2161,6 +2162,7 @@
     const CRED_CFG_KEY = 'muse_rpc_cred_cfg_v2';
     const CRED_DONE_KEY = 'muse_rpc_cred_done_v22';
     const CRED_POS_KEY = 'muse_rpc_cred_pos_v2';
+    const CRED_STATS_KEY = 'muse_rpc_cred_stats_v1';
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const WIDGET_TAG_RE = /\[\[hatch_widget:([A-Za-z0-9._:-]+)\]\]/g;
     const DONE_CARD_RE = /已保存|已登录|登录信息已保存|saved|signed\s*in/i;
@@ -2221,6 +2223,19 @@
         if (!saved) {
             try { win.localStorage.setItem('__muse_cred__' + key, JSON.stringify(value)); } catch (e) {}
         }
+    }
+
+    function credLoadStats() {
+        try {
+            const saved = credStoreGet(CRED_STATS_KEY, {});
+            return { handledCount: Math.max(0, Number(saved && saved.handledCount) || 0) };
+        } catch (e) {
+            return { handledCount: 0 };
+        }
+    }
+
+    function credSaveStats() {
+        try { credStoreSet(CRED_STATS_KEY, { handledCount: Math.max(0, Number(credHandledCount) || 0) }); } catch (e) {}
     }
 
     let credCfg = credLoadCfg();
@@ -2316,7 +2331,7 @@
 
     let credScanning = false;
     let credRpcReady = false;
-    let credHandledCount = 0;
+    let credHandledCount = credLoadStats().handledCount;
     let credExtraSessionIds = [];
     let credPrimarySessionId = null;
     let credExtraCursor = 0;
@@ -2893,6 +2908,7 @@
 
         const credentialId = (capRes && (capRes.credential_id || capRes.credentialId || capRes.id)) || null;
         credHandledCount += 1;
+        credSaveStats();
         credRecentSubmittedUrls.set(card.pageUrl, Date.now());
         credMarkDone(card.key, { via: 'rpc', mode: modeLabel, ok: true, credentialId, pageUrl: card.pageUrl });
         addLog('OK', `[RPC] 静默成功(${modeLabel}) · ${card.sourceLabel} · ${card.pageUrl}`);
@@ -3098,6 +3114,7 @@
                     if (!dlg.isConnected || !isDialogRendered(dlg)) {
                         disableStealth();
                         credHandledCount += 1;
+                        credSaveStats();
                         if (credActiveDomCard) {
                             credMarkDone(credActiveDomCard.key, { via: 'dom', ok: true, pageUrl: credActiveDomCard.pageUrl });
                             credActiveDomCard = null;

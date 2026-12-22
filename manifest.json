@@ -1,15 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "Muse 自动审批 + 协议填密助手",
-  "version": "8.0.6",
-  "description": "协议优先自动审批 + 浏览器凭据静默入库（跨会话）；RPC 优先 + DOM 穿透兜底，统一单胶囊面板",
+  "name": "Muse 自动审批 + 自动填密码",
+  "version": "8.0.8",
+  "description": "Muse.ai 自动审批与自动填密码（协议优先 + DOM 兜底；跨会话密码卡静默入库）",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "Muse 自动审批 + 协议填密助手",
+    "default_title": "Muse 自动审批 + 自动填密码",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
@@ -37,4 +37,3 @@
     }
   ]
 }
-

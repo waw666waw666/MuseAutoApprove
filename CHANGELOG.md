@@ -1,5 +1,11 @@
 # Changelog
 
+## 8.0.8
+
+- Renamed the userscript and panel to "Muse 自动审批 + 自动填密码"; the credential tab is now "自动填密码".
+- Persist the credential handled count in GM storage (`muse_rpc_cred_stats_v1`) so it survives page refresh; right-click reset is persisted too.
+- Added demo GIF and panel screenshots to the README.
+
 ## 8.0.6
 
 - Added login-method chooser fallback: when a Secure Credential Store card offers "Continue with Google" and "Account and password", the script selects the password option (only when credentials are configured and DOM fallback is enabled).
