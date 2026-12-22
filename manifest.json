@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Muse 自动审批 + 协议填密助手",
-  "version": "8.0.5",
+  "version": "8.0.6",
   "description": "协议优先自动审批 + 浏览器凭据静默入库（跨会话）；RPC 优先 + DOM 穿透兜底，统一单胶囊面板",
   "icons": {
     "16": "icons/icon16.png",

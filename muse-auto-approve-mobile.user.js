@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Muse 自动审批 (手机版 · 经典穿透 + 迷你拖拽融合版)
 // @namespace    https://github.com/waw666waw666/museAutoApprove
-// @version      7.4.4-mobile
+// @version      7.4.5-mobile
 // @description  协议优先自动审批：RPC优先、保守降级、无鼠标模拟，带请求超时与暂停调度。手机适配：大触控目标、点按看详情/双击开关/长按清零、无悬停无右键可用
 // @author       waw666waw666
 // @match        *://muse.ai/*
@@ -17,7 +17,7 @@
     'use strict';
 
     // 免责声明：本脚本仅用于个人工作流自动化提效研究，因自动化操作引发的账号封禁、限制或数据变动等风险均由使用者自行承担。
-    const VERSION = '7.4.4-mobile';
+    const VERSION = '7.4.5-mobile';
     const TAG = '[muse自动审批]';
     const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     const doc = win.document || document;
@@ -1557,7 +1557,7 @@
     ]);
 
     const INTERACTIVE_SELECTOR = 'button, [role="button"], a[role="button"], input[type="button"], input[type="submit"]';
-    const FORBIDDEN_ANCESTOR_SELECTOR = 'pre, code, nav, [role="navigation"], [role="menubar"], [role="menu"], [role="listbox"], [data-radix-menu-content], [data-radix-menu-sub-content], [data-radix-dropdown-menu-content], [data-radix-dropdown-menu-sub-content], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [inert], [data-muse-aa-ui="1"]';
+    const FORBIDDEN_ANCESTOR_SELECTOR = 'pre, code, nav, header, footer, [role="navigation"], [role="banner"], [role="contentinfo"], [role="toolbar"], [role="menubar"], [role="menu"], [role="listbox"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [data-radix-menu-content], [data-radix-menu-sub-content], [data-radix-dropdown-menu-content], [data-radix-dropdown-menu-sub-content], [data-radix-context-menu-content], [data-radix-context-menu-sub-content], [data-radix-collection-item], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-content"], [data-slot="context-menu-sub-content"], [inert], [data-muse-aa-ui="1"]';
 
     const domCooldownMap = new WeakMap();
     const domPendingVerify = new Set();
@@ -1566,6 +1566,21 @@
     const domFailureSuppressed = new WeakSet();
     const domSuppressedUntil = new WeakMap();
     let lastDomClickAt = 0;
+    let lastContextMenuAt = 0;
+    const onContextMenuGuard = () => { lastContextMenuAt = Date.now(); };
+    function isOpenMenuPresent() {
+        const sel = '[role="menu"], [role="listbox"], [data-radix-menu-content], [data-radix-context-menu-content], [data-slot="dropdown-menu-content"], [data-slot="context-menu-content"]';
+        for (const root of collectCandidateRoots()) {
+            if (!root || !root.querySelectorAll) continue;
+            try {
+                for (const el of root.querySelectorAll(sel)) {
+                    const rect = el.getBoundingClientRect && el.getBoundingClientRect();
+                    if (rect && rect.width > 1 && rect.height > 1) return true;
+                }
+            } catch (e) {}
+        }
+        return false;
+    }
 
     function getParentAcrossShadow(node) {
         if (!node) return null;
@@ -1930,6 +1945,17 @@
         }
         if (!state.enabled) return;
 
+        // 用户刚按了右键或菜单正打开时，不自动点击页面，避免误点菜单项。
+        if (isTop && (Date.now() - lastContextMenuAt < 2500 || isOpenMenuPresent())) {
+            if (!owned.domDeferTimer) {
+                owned.domDeferTimer = setTimeout(() => {
+                    owned.domDeferTimer = null;
+                    domScan();
+                }, 700);
+            }
+            return;
+        }
+
         // 协议正在握手时暂停页面点击，避免把正常连接过程误判为故障并触发兜底。
         if (isTop && G.rpcConnecting) {
             if (!owned.domDeferTimer) {
@@ -2241,6 +2267,7 @@
         detailPanel = null;
         win.removeEventListener('message', onWindowMessage);
         win.removeEventListener('storage', onStorageSync);
+        doc.removeEventListener('contextmenu', onContextMenuGuard, true);
         win.removeEventListener('resize', onResize);
         if (G.onShadowAttached === shadowAttachedHook) G.onShadowAttached = previousShadowAttachedHook || null;
         if (elemProto && shadowHookPatched && elemProto.attachShadow === shadowHookPatched) {
@@ -2307,6 +2334,7 @@
         ensureViewportMeta();
         win.addEventListener('message', onWindowMessage);
         win.addEventListener('storage', onStorageSync);
+        doc.addEventListener('contextmenu', onContextMenuGuard, true);
         if (isTop) win.addEventListener('resize', onResize);
         if (isTop && IS_MOBILE) {
             // 横竖屏切换后把胶囊夹回屏内

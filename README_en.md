@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-8.0.5-emerald?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/Version-8.0.6-emerald?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/Manifest-V3-blue?style=flat-square" alt="Manifest V3" />
   <img src="https://img.shields.io/badge/Tampermonkey-Supported-green?style=flat-square" alt="Tampermonkey" />
   <img src="https://img.shields.io/badge/License-MIT-purple?style=flat-square" alt="License" />
@@ -29,7 +29,7 @@
 - **Approval protocol engine (primary)**: discovers the active `HatchRpc` through the React Fiber tree, polls `egress.approvals`, decides with the `allow_always → allow_once → allow` chain, and counts an approval only after reconciliation confirms it left the pending list. Includes timeouts, error classification, and exponential backoff.
 - **Approval DOM fallback**: when the protocol is unavailable, walks page and Shadow DOM for approval buttons, uses five priority tiers plus approval-context validation, and verifies the click outcome before counting. Dropdown/context-menu items (`role=menu`, `role=listbox`, Radix menu/submenu content) are excluded, so opening a "More" menu no longer auto-selects an item.
 - **Credential protocol engine (cross-session)**: reads `sessions.list` and `chat.history` for the current chat, the main channel (`channel: all`, which carries main-session events), and up to 30 other sessions in a 4-per-poll rotation. Extracts `credentials_vault` actions, `capture`, `page_url`, `captureContext`, and `capture_authorization` metadata, then calls `credentials.capture` (full request with automatic minimal-payload fallback). Cards created in the main chat or other sessions are handled without switching tabs.
-- **Credential DOM fallback**: fills and submits open credential dialogs when the protocol fails or the user opens one manually; stealth mode hides the dialog during automated fallback and reveals it after 3.5s.
+- **Credential DOM fallback**: fills and submits open credential dialogs when the protocol fails or the user opens one manually; stealth mode hides the dialog during automated fallback and reveals it after 3.5s. On Secure Credential Store login-method cards (Continue with Google / Account and password), it selects the password option and never clicks Google.
 - **Deduplication and completion**: matches both card key and `page_url`, uses in-flight guards and cooldowns, recognizes `credential_capture_completed`, and never re-submits completed cards.
 - **One unified UI**: pill with approval/credential counts; left-click opens the three-tab panel (Approval / Credentials / Logs); right-click clears counters only; hold to drag and persist position; `Alt+P` toggles the panel, `Esc` closes it.
 
@@ -44,7 +44,7 @@
 3. Open [`muse-auto-approve.user.js`](./muse-auto-approve.user.js), copy the full source from the Raw view, and install it.
 4. Save with `Ctrl+S` and refresh `https://muse.ai/`.
 5. Left-click the pill → **协议填密** (Credentials) → enter the account/password used for test cards → **保存并扫描**.
-6. The panel title should show `v8.0.5`.
+6. The panel title should show `v8.0.6`.
 
 Refreshing the page after updating the script is required; otherwise the old in-memory version keeps running.
 
@@ -106,4 +106,5 @@ node --test tests/auto-approve.test.mjs
 ## License
 
 [MIT](./LICENSE)
+
 

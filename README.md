@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-8.0.5-emerald?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/Version-8.0.6-emerald?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/Manifest-V3-blue?style=flat-square" alt="Manifest V3" />
   <img src="https://img.shields.io/badge/Tampermonkey-Supported-green?style=flat-square" alt="Tampermonkey" />
   <img src="https://img.shields.io/badge/License-MIT-purple?style=flat-square" alt="License" />
@@ -36,7 +36,7 @@
   从 `sessions.list` + `chat.history` 拉取当前会话、主通道（`channel: all`，包含主会话事件）与其余会话轮转历史；解析 `message.assistant` 事件中的 `credentials_vault`、`capture`、`page_url`、`captureContext`、`capture_authorization` 等元数据；调用 `credentials.capture` 写入保险库（完整包失败自动降级精简包）。主会话与其他会话弹卡时，无需切回对应会话。
 
 - **填密 DOM 兜底线**
-  协议失败或手动打开凭据弹窗时，自动填账号密码并点击「输入 / 下一步 / 继续 / 保存 / 确定 / 创建」等按钮；自动兜底时隐藏弹窗（3.5 秒超时自动显形防卡死）。
+  协议失败或手动打开凭据弹窗时，自动填账号密码并点击「输入 / 下一步 / 继续 / 保存 / 确定 / 创建」等按钮；自动兜底时隐藏弹窗（3.5 秒超时自动显形防卡死）。「安全凭证存储库 / 选择登录方式」卡（如 Google / 账号和密码）会优先选「账号和密码」，不点 Google。
 
 - **去重与状态**
   已处理卡片按 key + `page_url` 双重匹配，卡住 30 秒冷却与并发占位；识别 `credential_capture_completed` 完成态；已保存卡片不会重复提交。
@@ -55,7 +55,7 @@
 3. 打开 [`muse-auto-approve.user.js`](./muse-auto-approve.user.js)，完整复制源码；或在 Raw 页面点击一键安装。
 4. 在油猴编辑器中按 `Ctrl+A` 覆盖粘贴，`Ctrl+S` 保存，然后刷新 `https://muse.ai/`。
 5. 左键点胶囊 →「协议填密」→ 填通用账号密码 → 点「保存并扫描」。
-6. 面板标题应显示 `v8.0.5`。
+6. 面板标题应显示 `v8.0.6`。
 
 > 更新脚本后必须刷新 muse.ai，否则页面内仍运行旧内存版本。
 
@@ -66,7 +66,7 @@
 1. 下载/克隆本仓库。
 2. 打开 `chrome://extensions/`，开启右上角「开发者模式」。
 3. 点「加载已解压的扩展程序」，选择仓库目录。
-4. 扩展版本为 `8.0.5`，`content.js` 与油猴脚本主体一致。
+4. 扩展版本为 `8.0.6`，`content.js` 与油猴脚本主体一致。
 
 > 扩展使用 MAIN world，无 `GM_*` 存储时填密配置与已处理记录会降级到本页 localStorage（前缀 `__muse_cred__`）；长期使用建议油猴版。
 
@@ -115,7 +115,7 @@
 
 ```text
 MuseAutoApprove/
-├── muse-auto-approve.user.js   # 油猴脚本（v8.0.5，主交付）
+├── muse-auto-approve.user.js   # 油猴脚本（v8.0.6，主交付）
 ├── muse-auto-approve-mobile.user.js  # 手机浏览器油猴版（经典审批 + 触控适配）
 ├── content.js                  # Chrome 扩展 Content Script（与油猴脚本主体一致）
 ├── manifest.json               # Manifest V3
@@ -148,4 +148,5 @@ node --test tests/auto-approve.test.mjs
 ## 免责声明
 
 本项目仅供个人工作流自动化研究与学习交流。使用前请自行确认符合 Muse.ai 服务条款及所在地法律法规；自动化操作可能带来账号限制、权限变化或数据变动等风险，均由使用者自行承担。凭据仅存放在本机浏览器存储中，请自行妥善保管；请勿在公开环境或共享电脑上保存真实密码。
+
 

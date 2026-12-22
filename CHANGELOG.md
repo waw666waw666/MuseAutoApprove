@@ -1,5 +1,11 @@
 # Changelog
 
+## 8.0.6
+
+- Added login-method chooser fallback: when a Secure Credential Store card offers "Continue with Google" and "Account and password", the script selects the password option (only when credentials are configured and DOM fallback is enabled).
+- Strengthened right-click/menu protection: DOM approval clicks pause for 2.5 seconds after a context menu event, skip while a menu is open, and exclude header/footer/toolbar plus context-menu items.
+- Mobile script bumped to `7.4.5-mobile` with the same menu protection.
+
 ## 8.0.5
 
 - Approval DOM fallback now ignores dropdown / context menu items (`role=menu`, `role=listbox`, Radix menu content and submenu content), so opening a "更多" menu no longer causes the script to auto-select a menu entry.
