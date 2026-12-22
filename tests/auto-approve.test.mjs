@@ -11,10 +11,10 @@ const MANIFEST = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.m
     const strippedUser = USER_JS.replace(/^\/\/ ==UserScript==[\s\S]*?\/\/ ==\/UserScript==\s*/, '')
         .replace('免责声明：本脚本', '免责声明：本扩展');
     assert.equal(strippedUser.trim(), CONTENT_JS.trim(), 'muse-auto-approve.user.js 与 content.js 主体必须一致');
-    assert.equal(MANIFEST.version, '8.0.8');
+    assert.equal(MANIFEST.version, '8.0.9');
     assert.equal(MANIFEST.content_scripts[0].world, 'MAIN');
     assert.match(USER_JS, /@name\s+Muse 自动审批 \+ 自动填密码/);
-    assert.match(USER_JS, /@version\s+8\.0\.8/);
+    assert.match(USER_JS, /@version\s+8\.0\.9/);
     assert.equal(MANIFEST.name, 'Muse 自动审批 + 自动填密码');
     assert.match(USER_JS, /@grant\s+unsafeWindow/);
     assert.match(USER_JS, /@grant\s+GM_getValue/);
@@ -48,6 +48,7 @@ const MANIFEST = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.m
     assert.match(USER_JS, /\[data-radix-menu-content\]/, '审批 DOM 兜底必须排除 Radix 菜单内容');
     assert.ok(USER_JS.includes('lastContextMenuAt') && USER_JS.includes('isOpenMenuPresent'), '审批 DOM 兜底必须支持右键/菜单暂停');
     assert.ok(USER_JS.includes("doc.addEventListener('contextmenu', onContextMenuGuard, true)"), '缺少 contextmenu 监听');
+    assert.ok(USER_JS.includes('extractTextExcluding') && USER_JS.includes('shareTarget'), '审批上下文必须排除按钮自身“共享页面”线索');
     console.log('[PASS] 2. 审批协议线与 DOM 兜底引擎标记完整');
 }
 
@@ -113,4 +114,5 @@ const MANIFEST = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.m
     assert.ok(USER_JS.includes('/\\/connect\\/browser-credentials\\b/i.test(u.pathname)'), '缺少 browser-credentials 链接校验');
     console.log('[PASS] 6. 域名隔离与凭据链接校验通过');
 }
+
 

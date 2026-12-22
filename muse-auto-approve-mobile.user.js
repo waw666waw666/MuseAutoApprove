@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Muse 自动审批 (手机版 · 经典穿透 + 迷你拖拽融合版)
 // @namespace    https://github.com/waw666waw666/museAutoApprove
-// @version      7.4.5-mobile
+// @version      7.4.6-mobile
 // @description  协议优先自动审批：RPC优先、保守降级、无鼠标模拟，带请求超时与暂停调度。手机适配：大触控目标、点按看详情/双击开关/长按清零、无悬停无右键可用
 // @author       waw666waw666
 // @match        *://muse.ai/*
@@ -17,7 +17,7 @@
     'use strict';
 
     // 免责声明：本脚本仅用于个人工作流自动化提效研究，因自动化操作引发的账号封禁、限制或数据变动等风险均由使用者自行承担。
-    const VERSION = '7.4.5-mobile';
+    const VERSION = '7.4.6-mobile';
     const TAG = '[muse自动审批]';
     const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     const doc = win.document || document;
@@ -1696,6 +1696,28 @@
         return false;
     }
 
+    function extractTextExcluding(root, excluded) {
+        if (!root) return '';
+        let buf = '';
+        const walk = (node) => {
+            if (!node || node === excluded) return;
+            if (node.nodeType === 3) {
+                buf += node.nodeValue || '';
+                return;
+            }
+            if (node.nodeType !== 1) return;
+            const tag = node.tagName;
+            if (tag === 'SVG' || tag === 'STYLE' || tag === 'SCRIPT' || tag === 'NOSCRIPT') return;
+            if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') return;
+            const children = node.childNodes;
+            if (children) {
+                for (let i = 0; i < children.length; i++) walk(children[i]);
+            }
+        };
+        walk(root);
+        return buf.replace(/\s+/g, ' ').trim();
+    }
+
     // 审批上下文校验：普通“允许/Allow/Approve”文案单独出现时不构成审批证据。
     function verifyApprovalContext(btn) {
         if (hasForbiddenAncestor(btn)) return { ok: false };
@@ -1705,6 +1727,9 @@
             role === 'menuitemcheckbox' || role === 'menuitemradio') {
             return { ok: false };
         }
+
+        const ownNorm = normalizeButtonText(extractVisibleText(btn));
+        const shareTarget = ownNorm === '共享页面' || ownNorm === 'share page';
 
         let cur = getParentAcrossShadow(btn);
         for (let depth = 0; depth < 7 && cur; depth++) {
@@ -1719,19 +1744,28 @@
                     const peer = peers[i];
                     if (peer === btn || !peer.isConnected) continue;
                     const pText = extractVisibleText(peer);
-                    if (pText && pText.length <= 28 && REJECT_PAIR_RE.test(pText)) {
-                        return { ok: true, clue: `配对按钮:${pText}` };
+                    if (pText && pText.length <= 28) {
+                        if (shareTarget) {
+                            if (/不分享|不要分享|do not share|don't share/i.test(pText)) {
+                                return { ok: true, clue: `配对按钮:${pText}` };
+                            }
+                        } else if (REJECT_PAIR_RE.test(pText)) {
+                            return { ok: true, clue: `配对按钮:${pText}` };
+                        }
                     }
                 }
             }
 
             // 判据 2：祖先容器包含明确的审批/权限提示语（且容器文字量合理，非整页正文）
-            const cText = (cur.textContent || '').replace(/\s+/g, ' ').trim();
+            // 审批线索必须来自按钮之外；避免按钮自己写着“共享页面”，自证为审批卡。
+            const cText = extractTextExcluding(cur, btn);
             if (cText.length > 0 && cText.length <= 1200) {
                 const lower = cText.toLowerCase();
                 for (let i = 0; i < APPROVAL_CLUES.length; i++) {
-                    if (lower.includes(APPROVAL_CLUES[i])) {
-                        return { ok: true, clue: `卡片文案:${APPROVAL_CLUES[i]}` };
+                    const clue = APPROVAL_CLUES[i];
+                    if (shareTarget && (clue === '共享页面' || clue === 'share this page')) continue;
+                    if (lower.includes(clue)) {
+                        return { ok: true, clue: `卡片文案:${clue}` };
                     }
                 }
             }

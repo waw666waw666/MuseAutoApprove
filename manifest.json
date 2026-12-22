@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Muse 自动审批 + 自动填密码",
-  "version": "8.0.8",
+  "version": "8.0.9",
   "description": "Muse.ai 自动审批与自动填密码（协议优先 + DOM 兜底；跨会话密码卡静默入库）",
   "icons": {
     "16": "icons/icon16.png",
@@ -37,3 +37,4 @@
     }
   ]
 }
+

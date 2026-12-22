@@ -1,5 +1,10 @@
 # Changelog
 
+## 8.0.9
+
+- Fixed false-positive approval clicks on normal share buttons: approval clues now ignore the target button's own text, and "共享页面 / share page" needs an explicit approval clue or a paired "不分享" button (generic cancel/close no longer qualifies).
+- Mobile script bumped to `7.4.6-mobile` with the same share-button rule.
+
 ## 8.0.8
 
 - Renamed the userscript and panel to "Muse 自动审批 + 自动填密码"; the credential tab is now "自动填密码".
