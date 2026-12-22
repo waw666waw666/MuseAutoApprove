@@ -11,9 +11,9 @@ const MANIFEST = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.m
     const strippedUser = USER_JS.replace(/^\/\/ ==UserScript==[\s\S]*?\/\/ ==\/UserScript==\s*/, '')
         .replace('免责声明：本脚本', '免责声明：本扩展');
     assert.equal(strippedUser.trim(), CONTENT_JS.trim(), 'muse-auto-approve.user.js 与 content.js 主体必须一致');
-    assert.equal(MANIFEST.version, '8.0.4');
+    assert.equal(MANIFEST.version, '8.0.5');
     assert.equal(MANIFEST.content_scripts[0].world, 'MAIN');
-    assert.match(USER_JS, /@version\s+8\.0\.4/);
+    assert.match(USER_JS, /@version\s+8\.0\.5/);
     assert.match(USER_JS, /@grant\s+unsafeWindow/);
     assert.match(USER_JS, /@grant\s+GM_getValue/);
     assert.match(USER_JS, /@grant\s+GM_setValue/);
@@ -42,6 +42,8 @@ const MANIFEST = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.m
     ]) {
         assert.ok(USER_JS.includes(token), `缺少审批链路关键标记: ${token}`);
     }
+    assert.match(USER_JS, /\[role="menu"\]/, '审批 DOM 兜底必须排除 role=menu 菜单');
+    assert.match(USER_JS, /\[data-radix-menu-content\]/, '审批 DOM 兜底必须排除 Radix 菜单内容');
     console.log('[PASS] 2. 审批协议线与 DOM 兜底引擎标记完整');
 }
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Muse 自动审批 + 协议填密（收口版）
 // @namespace    https://github.com/waw666waw666/MuseAutoApprove
-// @version      8.0.4
+// @version      8.0.5
 // @description  7.4.0 审批引擎（协议优先 + 五级 DOM 穿透）+ v2.4.0 填密引擎（HatchRpc 静默入库 + 跨会话 + 隐身 DOM 兜底）合并；统一单胶囊面板
 // @author       waw666waw666
 // @match        *://muse.ai/*
@@ -20,7 +20,7 @@
     'use strict';
 
     // 免责声明：本脚本仅用于个人工作流自动化提效研究，因自动化操作引发的账号封禁、限制或数据变动等风险均由使用者自行承担。
-    const VERSION = '8.0.4';
+    const VERSION = '8.0.5';
     const TAG = '[Muse自动审批]';
     const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     const doc = win.document || document;
@@ -1789,7 +1789,7 @@
     ]);
 
     const INTERACTIVE_SELECTOR = 'button, [role="button"], a[role="button"], input[type="button"], input[type="submit"]';
-    const FORBIDDEN_ANCESTOR_SELECTOR = 'pre, code, nav, [role="navigation"], [role="menubar"], [inert], [data-muse-aa-ui="1"]';
+    const FORBIDDEN_ANCESTOR_SELECTOR = 'pre, code, nav, [role="navigation"], [role="menubar"], [role="menu"], [role="listbox"], [data-radix-menu-content], [data-radix-menu-sub-content], [data-radix-dropdown-menu-content], [data-radix-dropdown-menu-sub-content], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [inert], [data-muse-aa-ui="1"]';
 
     const domCooldownMap = new WeakMap();
     const domPendingVerify = new Set();

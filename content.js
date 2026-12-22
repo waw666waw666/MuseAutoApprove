@@ -2,7 +2,7 @@
     'use strict';
 
     // 免责声明：本扩展仅用于个人工作流自动化提效研究，因自动化操作引发的账号封禁、限制或数据变动等风险均由使用者自行承担。
-    const VERSION = '8.0.4';
+    const VERSION = '8.0.5';
     const TAG = '[Muse自动审批]';
     const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     const doc = win.document || document;
@@ -1771,7 +1771,7 @@
     ]);
 
     const INTERACTIVE_SELECTOR = 'button, [role="button"], a[role="button"], input[type="button"], input[type="submit"]';
-    const FORBIDDEN_ANCESTOR_SELECTOR = 'pre, code, nav, [role="navigation"], [role="menubar"], [inert], [data-muse-aa-ui="1"]';
+    const FORBIDDEN_ANCESTOR_SELECTOR = 'pre, code, nav, [role="navigation"], [role="menubar"], [role="menu"], [role="listbox"], [data-radix-menu-content], [data-radix-menu-sub-content], [data-radix-dropdown-menu-content], [data-radix-dropdown-menu-sub-content], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [inert], [data-muse-aa-ui="1"]';
 
     const domCooldownMap = new WeakMap();
     const domPendingVerify = new Set();

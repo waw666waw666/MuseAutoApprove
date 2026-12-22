@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Muse 自动审批 (手机版 · 经典穿透 + 迷你拖拽融合版)
 // @namespace    https://github.com/waw666waw666/museAutoApprove
-// @version      7.4.3-mobile
+// @version      7.4.4-mobile
 // @description  协议优先自动审批：RPC优先、保守降级、无鼠标模拟，带请求超时与暂停调度。手机适配：大触控目标、点按看详情/双击开关/长按清零、无悬停无右键可用
 // @author       waw666waw666
 // @match        *://muse.ai/*
@@ -9,15 +9,15 @@
 // @run-at       document-start
 // @grant        none
 // @license      MIT
-// @updateURL    https://raw.githubusercontent.com/waw666waw666/museAutoApprove/main/muse-auto-approve-mobile.user.js
-// @downloadURL  https://raw.githubusercontent.com/waw666waw666/museAutoApprove/main/muse-auto-approve-mobile.user.js
+// @updateURL    https://raw.githubusercontent.com/waw666waw666/MuseAutoApprove/main/muse-auto-approve-mobile.user.js
+// @downloadURL  https://raw.githubusercontent.com/waw666waw666/MuseAutoApprove/main/muse-auto-approve-mobile.user.js
 // ==/UserScript==
 
 (function () {
     'use strict';
 
     // 免责声明：本脚本仅用于个人工作流自动化提效研究，因自动化操作引发的账号封禁、限制或数据变动等风险均由使用者自行承担。
-    const VERSION = '7.4.3-mobile';
+    const VERSION = '7.4.4-mobile';
     const TAG = '[muse自动审批]';
     const win = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     const doc = win.document || document;
@@ -1557,7 +1557,7 @@
     ]);
 
     const INTERACTIVE_SELECTOR = 'button, [role="button"], a[role="button"], input[type="button"], input[type="submit"]';
-    const FORBIDDEN_ANCESTOR_SELECTOR = 'pre, code, nav, [role="navigation"], [role="menubar"], [inert], [data-muse-aa-ui="1"]';
+    const FORBIDDEN_ANCESTOR_SELECTOR = 'pre, code, nav, [role="navigation"], [role="menubar"], [role="menu"], [role="listbox"], [data-radix-menu-content], [data-radix-menu-sub-content], [data-radix-dropdown-menu-content], [data-radix-dropdown-menu-sub-content], [data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [inert], [data-muse-aa-ui="1"]';
 
     const domCooldownMap = new WeakMap();
     const domPendingVerify = new Set();

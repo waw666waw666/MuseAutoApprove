@@ -1,5 +1,10 @@
 # Changelog
 
+## 8.0.5
+
+- Approval DOM fallback now ignores dropdown / context menu items (`role=menu`, `role=listbox`, Radix menu content and submenu content), so opening a "更多" menu no longer causes the script to auto-select a menu entry.
+- Mobile script bumped to `7.4.4-mobile` with the same menu exclusion and canonical update URLs.
+
 ## 8.0.4
 
 - Stop calling `widgets.credential_capture_completed` for ordinary `credentials_vault` cards (they have no `approval_id`); removes the recurring `missing field approval_id` warning.
@@ -33,3 +38,4 @@
 ## 7.4.0
 
 - Approval engine: RPC-first polling with `allow_always → allow_once → allow` fallback, reconciliation after decisions, DOM fallback with five button tiers, approval-context checks and click-outcome verification.
+
