@@ -1,5 +1,7 @@
 # Muse 自动审批 + 自动填密码
 
+> 💬 交流群（Discord）：[点击加入](https://discord.gg/6PrcSSQBUr) —— 问题反馈、新版本通知、Muse 玩法交流
+
 <p align="center">
   <img src="icons/icon128.png" alt="Muse Auto Approve Logo" width="96" height="96" />
 </p>
@@ -164,3 +166,8 @@ node --test tests/auto-approve.test.mjs
 
 
 
+
+
+## 交流群
+
+插件/项目问题反馈、新版本通知、Muse 玩法与免费额度交流，进 Discord 群：[点击加入](https://discord.gg/6PrcSSQBUr)
